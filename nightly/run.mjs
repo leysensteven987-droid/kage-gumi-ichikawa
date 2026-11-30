@@ -23,6 +23,14 @@
  *   --item=<ID>     work this plan item instead of the automatic pick
  *
  * Kill switch: create .nightly/PAUSED (or set "enabled": false in config.json).
+ *
+ * Hardening (30NOV26) - found when every sibling shift had run 0 minutes for 18 nights:
+ *   - preflight(): seatDir / claudeBin must exist, or the night is FAILED with a plain reason
+ *     (config.json paths had lost their backslashes; the old runner reported that as NOOP).
+ *   - A Claude run that exits non-zero, or ends with no result at all, is FAILED, never NOOP.
+ *   - No `origin` remote: fetch/push are skipped quietly and review work parks on a local branch.
+ *   - A --dry-run never writes a report, commits or pushes, whatever happens.
+ *   - CFG.backupCmd runs before every deploy (e.g. a consistent SQLite copy); a failed backup stops the deploy.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -84,6 +92,15 @@ function run(cmd, cwd, timeoutSec = 600) {
   return { cmd, code, secs: Math.round((Date.now() - t0) / 1000), tail: out.split(/\r?\n/).filter(Boolean).slice(-25).join('\n') };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hasOrigin = () => git(['remote', 'get-url', 'origin']).code === 0;
+/** Config sanity: a path that does not exist must stop the night loudly, not as a silent NOOP. */
+function preflight() {
+  const problems = [];
+  if (!CFG.seatDir || !fs.existsSync(CFG.seatDir)) problems.push(`seatDir does not exist: ${JSON.stringify(CFG.seatDir)}`);
+  if (!CFG.claudeBin || !fs.existsSync(CFG.claudeBin)) problems.push(`claudeBin does not exist: ${JSON.stringify(CFG.claudeBin)}`);
+  if (CFG.beacon && !fs.existsSync(CFG.beacon)) problems.push(`beacon does not exist (optional; set it to "" to drop it): ${JSON.stringify(CFG.beacon)}`);
+  return problems;
+}
 
 // ---------- report accumulator ----------
 const report = { item: null, model: null, outcome: 'NOOP', notes: [], gates: [], deploy: [], smoke: [], claude: null };
@@ -324,6 +341,11 @@ function deploySteps(fromSha, toSha) {
 }
 function parkBranch(suffix) {
   const name = `nightly/${DATE}-${report.item.id.toLowerCase()}${suffix ? '-' + suffix : ''}`;
+  if (!hasOrigin()) {
+    const b = git(['branch', '--force', name, WORK_BRANCH]);
+    note(b.code === 0 ? `Work parked on local branch \`${name}\` for review.` : `Could not park branch ${name}: ${b.out}`);
+    return;
+  }
   const r = git(['push', '--force', 'origin', `${WORK_BRANCH}:refs/heads/${name}`]);
   note(r.code === 0 ? `Work parked on branch \`${name}\` for review.` : `Could not push review branch ${name}: ${r.out.split('\n').pop()}`);
 }
@@ -352,6 +374,8 @@ async function main() {
 
 async function shift(state) {
   log(`night shift for ${CFG.app} - ${NOW ? 'manual' : 'scheduled'}${DRY ? ' DRY-RUN' : ''}${NO_DEPLOY ? ' NO-DEPLOY' : ''}`);
+  const broken = preflight();
+  if (broken.length) { report.outcome = 'FAILED'; for (const b of broken) note(`Config problem: ${b}`); note('Fix nightly/config.json - nothing ran.'); return finish(state, false); }
   const busy = busyProcess();
   if (busy) { report.outcome = 'SKIPPED'; note(`Skipped: the box is busy with ${busy}.`); return finish(state, false); }
   const freeMb = Math.round(os.freemem() / 1048576);
@@ -374,8 +398,9 @@ async function shift(state) {
   // Live repo preflight: on main, current with origin.
   const branch = git(['branch', '--show-current']).out;
   if (branch !== (CFG.branch || 'main')) { report.outcome = 'SKIPPED'; note(`Skipped: live repo is on \`${branch}\`, not ${CFG.branch || 'main'}.`); return finish(state, false); }
-  git(['fetch', '--quiet', 'origin']);
-  const behind = Number(git(['rev-list', '--count', 'HEAD..origin/' + (CFG.branch || 'main')]).out || 0);
+  const origin = hasOrigin();
+  if (origin) git(['fetch', '--quiet', 'origin']);
+  const behind = origin ? Number(git(['rev-list', '--count', 'HEAD..origin/' + (CFG.branch || 'main')]).out) || 0 : 0;
   if (behind > 0) {
     const ff = git(['merge', '--ff-only', 'origin/' + (CFG.branch || 'main')]);
     if (ff.code !== 0) { report.outcome = 'SKIPPED'; note(`Skipped: main cannot fast-forward to origin (${ff.out.split('\n').pop()}).`); return finish(state, false); }
@@ -394,10 +419,16 @@ async function shift(state) {
   const dirtyWt = git(['status', '--porcelain'], WT).out;
   if (dirtyWt) note(`Uncommitted changes were left in the worktree and are NOT shipped:\n\n  \`\`\`\n${dirtyWt.split('\n').slice(0, 15).map((x) => '  ' + x).join('\n')}\n  \`\`\``);
   const commits = Number(git(['rev-list', '--count', `${preSha}..${WORK_BRANCH}`]).out || 0);
+  const claudeBroke = c.status === 'TIMEOUT' || (c.status === 'NO-VERDICT' && (c.code !== 0 || !c.text));
+  // Claude died within two minutes with an error exit: the seat / login / billing is broken, not the
+  // item. Report FAILED but do not spend one of the item's strikes, or a dead seat blacklists the plan.
+  const infraFail = c.status === 'NO-VERDICT' && c.code !== 0 && c.minutes < 2;
+  if (infraFail) note(`Looks like a seat problem, not the item: ${(c.text || '').split('\n')[0].slice(0, 200) || 'no output'}. Check: CLAUDE_CONFIG_DIR=${CFG.seatDir} claude -p "hi"`);
+  if (claudeBroke) note(`Claude did not run to a verdict (exit ${c.code}, ${c.minutes} min, ${c.text ? 'no NIGHTLY line' : 'no result'}) - see .nightly/logs/${STAMP}-claude.jsonl.`);
   if (commits === 0) {
-    report.outcome = c.status === 'BLOCKED' ? 'BLOCKED' : c.status === 'TIMEOUT' ? 'FAILED' : 'NOOP';
+    report.outcome = c.status === 'BLOCKED' ? 'BLOCKED' : claudeBroke ? 'FAILED' : 'NOOP';
     note('No commits - nothing to gate or deploy.');
-    return finish(state, report.outcome === 'FAILED', item);
+    return finish(state, report.outcome === 'FAILED' && !infraFail, item);
   }
   note(`${commits} commit(s) on ${WORK_BRANCH}.`);
 
@@ -435,7 +466,7 @@ async function shift(state) {
   if (appState !== 'online') {
     // The app is deliberately down (or missing): land the code, leave the box as Steven left it.
     note(`PM2 process \`${CFG.pm2Process}\` is ${appState} - code landed on main, the live app was not started.`);
-    git(['push', 'origin', 'HEAD']);
+    (hasOrigin() ? git(['push', 'origin', 'HEAD']) : { code: 0, out: '' });
     report.outcome = c.status === 'PARTIAL' ? 'PARTIAL' : 'LANDED';
     return finish(state, false, item, true);
   }
@@ -450,6 +481,12 @@ async function shift(state) {
     if (baselineRed.length) note(`Baseline already red before deploy: ${baselineRed.map((c) => '`' + c + '`').join(', ')} - those checks cannot roll tonight back.`);
   }
   const bk = backupData();
+  if (CFG.backupCmd) {
+    const b = run(CFG.backupCmd, REPO, 300);
+    const last = b.tail.split('\n').pop();
+    note(b.code === 0 ? `Pre-deploy backup: ${last}` : `Pre-deploy backup FAILED - not deploying: ${last}`);
+    if (b.code !== 0) { git(['reset', '--keep', preSha]); report.outcome = 'FAILED'; parkBranch('no-backup'); return finish(state, true, item); }
+  }
   if (bk) note(`Live data backed up to \`${path.relative(REPO, bk)}\`.`);
   const headSha = git(['rev-parse', 'HEAD']).out;
   report.deploy = deploySteps(preSha, headSha);
@@ -473,7 +510,7 @@ async function shift(state) {
     return finish(state, true, item);
   }
 
-  const push = git(['push', 'origin', 'HEAD']);
+  const push = (hasOrigin() ? git(['push', 'origin', 'HEAD']) : { code: 0, out: '' });
   if (push.code !== 0) note(`Deployed, but the push to origin failed: ${push.out.split('\n').pop()}`);
   report.outcome = c.status === 'PARTIAL' ? 'PARTIAL' : c.status === 'BLOCKED' ? 'BLOCKED' : 'SHIPPED';
   return finish(state, false, item, true);
@@ -487,6 +524,7 @@ function finish(state, failed, item, success) {
     if (failed && state.failures[item.id] >= (CFG.maxFailures || 2)) note(`${item.id} has now failed ${state.failures[item.id]} nights running - the night skips it until \`.nightly/state.json\` is cleared for it.`);
     if (item.tags.some((t) => t.startsWith('every:')) && !failed) (state.recurring = state.recurring || {})[item.id] = DATE;
   }
+  if (DRY) { log(`DRY-RUN: outcome would be ${report.outcome} - nothing written, committed or pushed`); return; }
   if (!NOW) state.lastRun = DATE;
   writeState(state);
   if (item?.id && fs.existsSync(WT) && !failed) removeWorktree();
@@ -496,7 +534,7 @@ function finish(state, failed, item, success) {
   // The report is the runner's own file: commit just that path, then push.
   git(['add', '--', rel]);
   const cm = git(['commit', '-m', `nightly: report ${DATE} - ${report.outcome}${report.item ? ' ' + report.item.id : ''}`, '--', rel]);
-  if (cm.code === 0) git(['push', 'origin', 'HEAD']);
+  if (cm.code === 0) (hasOrigin() ? git(['push', 'origin', 'HEAD']) : { code: 0, out: '' });
   log(`report: ${rel} (${report.outcome})`);
 
   // Close the loop on the KG dashboard when the helper is on this box.
