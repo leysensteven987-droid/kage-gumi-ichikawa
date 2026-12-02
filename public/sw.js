@@ -25,8 +25,8 @@
 // one gated URL can no longer abort the whole precache; and this version bump makes
 // activate()'s existing "delete every other cache" sweep self-heal a client that got poisoned
 // before this fix shipped.
-const CACHE = "ichikawa-v6";
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg?v=2", "/apple-touch-icon.png?v=2"];
+const CACHE = "ichikawa-v7"; // v7 02DEC26: new drawn icon set + basket mark (icon URLs ?v=3)
+const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg?v=3", "/apple-touch-icon.png?v=3", "/icon-512.png?v=3"];
 
 // The only URLs a text/html body is allowed to sit under — a navigation resolves to "/" or
 // "/index.html". Everything else in SHELL and every hashed asset is JSON/SVG/PNG/JS/CSS and

@@ -22,7 +22,7 @@ Two consequences worth knowing before editing:
   are English, but every `keywords` entry (and every zone `id`) stays Dutch, because the
   keywords have to match Dutch ingredient names. Translating a keyword breaks routing.
 - `CUISINE` in `IchikawaSurface.jsx` is keyed on the corpus' own cuisine values
-  (`"Italiaans"`, `"Vis"`, …). Those are lookup keys, not copy — only the emoji is shown.
+  (`"Italiaans"`, `"Vis"`, …). Those are lookup keys, not copy — only the drawn food icon is shown.
 
 ## Lineage
 
@@ -31,6 +31,23 @@ Forked out of the **kage-gumi** monorepo, where Ichikawa was one of the personal
 UI keeps its `kg-` CSS class prefixes and `data-kg-*` attributes, and the kawaii-bento
 look is unchanged. It now stands alone — its own Express server, Vite shell, and PWA,
 with no KG dashboard around it.
+
+## Look and feel
+
+Kawaii-bento stays (cream ground, sakura + matcha, rounded fonts, the mascots). Since 02DEC26 it carries
+the craft learned building Futari:
+
+- **Own drawn icons, no emoji in the interface.** `src/icons.jsx` (renderers + the brand `Mark`) over
+  `src/iconGlyphs.js` (the shape data, plain JS so tests and the floorplan's SVG string can use it).
+  One 24 grid, 1.8 stroke, `currentColor`. Kanji tab/section glyphs went too — they need a CJK font.
+  `test/icons.test.mjs` fails if an emoji or kanji lands back in the chrome. Recipe content is untouched.
+- **Brand mark**: a sakura basket with a matcha sprig, drawn (`public/icon.svg`). After changing it run
+  `node scripts/render-icons.mjs` (180 px iOS + 512 px maskable PNG) and bump the `?v=` on the icon URLs.
+- **Tab bar**: icon + label per job, and "add a recipe" as the raised round button in the middle.
+- **One toast** (`src/ui.jsx` `Toast`): failures red with an alert icon, confirmations matcha, undo dark.
+- **iPhone**: the app root follows the visual viewport, so sheets stay above the keyboard; pinch-zoom is
+  allowed and every field is 16 px (iOS only auto-zooms smaller ones); nothing scrolls the page sideways.
+- **Dark mode**: the page ground and text on it go dark; cards stay cream islands by design.
 
 ## Layout
 

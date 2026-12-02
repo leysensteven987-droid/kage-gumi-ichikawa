@@ -29,7 +29,7 @@ const TTL_SECONDS = 30 * 24 * 3600; // ~30 days
 // added to the home screen), and answering it with the lock page's HTML at 200
 // hands the OS an "image" that is not one — that is how you get a blank
 // letter-tile icon. These files carry no data worth gating.
-const PUBLIC_ASSETS = new Set(["/icon.svg", "/apple-touch-icon.png", "/manifest.webmanifest", "/favicon.ico", "/sw.js"]);
+const PUBLIC_ASSETS = new Set(["/icon.svg", "/apple-touch-icon.png", "/icon-512.png", "/manifest.webmanifest", "/favicon.ico", "/sw.js"]);
 
 const b64u = (buf) => Buffer.from(buf).toString("base64url");
 const unb64u = (str) => Buffer.from(str, "base64url");

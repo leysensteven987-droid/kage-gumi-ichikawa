@@ -65,7 +65,7 @@ login with the sibling apps. Release-ready when all of these hold:
 - [ ] **TUNE-05** Store route accuracy: unmatched ingredients surface as "where is this?" with a one-tap zone pick that is remembered (per user later); report the unmatched rate on the current corpus before/after.
 - [ ] **TUNE-06** Offline in store: the shopping list and route work with no signal (service worker caches the list API response; ticks queue and sync back).
 - [ ] **TUNE-07** Photo-to-recipe quality: retry once on malformed model output, schema-validate the result, show what was guessed so the user can fix it; test with a stubbed model.
-- [ ] **TUNE-08** Accessibility pass: contrast on the pastel palette, focus rings, tap targets ≥ 44 px, labels on icon buttons. Fix the top findings, list the rest.
+- [~] **TUNE-08** _(02DEC26: pinch-zoom allowed again with 16 px fields, drawn icons with aria-labels on icon buttons, 40 px close buttons; contrast + focus-ring audit still open)_ Accessibility pass: contrast on the pastel palette, focus rings, tap targets ≥ 44 px, labels on icon buttons. Fix the top findings, list the rest.
 - [ ] **TUNE-09** Performance budget: bundle size report on build, flag anything > 250 KB gzipped, split the heaviest route.
 
 ## Inbox

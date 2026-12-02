@@ -1,12 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Ichikawa">
-  <!-- Kage-gumi app mark: dark-ink rounded square, 市 (market) centered in sakura,
-       with a market basket as a faint watermark behind it. Family-matched to
-       Raiden + the KG mobile hanko: dark ground, one big serif kanji in the
-       operative accent. Maskable-safe: ground inset 16px, marks inside the safe zone. -->
-  <rect x="16" y="16" width="480" height="480" rx="112" fill="#2C2530"/>
-  <g opacity="0.16" fill="none" stroke="#FF9DB2" stroke-width="22" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M196 206 a60 60 0 0 1 120 0"/>
-    <path d="M140 206 h232 l-34 168 h-164 z"/>
-  </g>
-  <text x="256" y="352" text-anchor="middle" font-family="'Noto Serif JP','Yu Mincho',serif" font-size="300" font-weight="700" fill="#FF9DB2">市</text>
+  <!-- Ichikawa mark (02DEC26): a sakura market basket with a matcha sprig and a tamago peeking out,
+       dot-eyed like the in-app mascots, on the warm rice ground. Drawn, not typed: the old mark was the
+       市 kanji in a serif font the phone might not have. Full-bleed ground; every mark sits inside the
+       maskable safe circle (radius 205 around the centre). Same art as Mark in src/icons.jsx. -->
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFF8EE"/>
+      <stop offset="1" stop-color="#FFE9D6"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#g)"/>
+  <path d="M180 238 C180 146 332 146 332 238" fill="none" stroke="#F26D8B" stroke-width="26" stroke-linecap="round"/>
+  <circle cx="196" cy="226" r="40" fill="#FFCE63"/>
+  <circle cx="184" cy="214" r="11" fill="#FFE08A"/>
+  <path d="M296 238 C296 172 336 130 402 120 C402 188 360 230 296 238 Z" fill="#93CFA0"/>
+  <path d="M300 234 L378 148" fill="none" stroke="#5FAE77" stroke-width="10" stroke-linecap="round"/>
+  <path d="M128 276 H384 L361 386 a30 30 0 0 1 -29 24 H180 a30 30 0 0 1 -29 -24 Z" fill="#FF9DB2"/>
+  <rect x="104" y="226" width="304" height="54" rx="27" fill="#F26D8B"/>
+  <ellipse cx="226" cy="330" rx="10" ry="13" fill="#5B4750"/>
+  <ellipse cx="286" cy="330" rx="10" ry="13" fill="#5B4750"/>
+  <ellipse cx="200" cy="352" rx="15" ry="9" fill="#FFC2CE"/>
+  <ellipse cx="312" cy="352" rx="15" ry="9" fill="#FFC2CE"/>
+  <path d="M243 350 Q256 362 269 350" fill="none" stroke="#5B4750" stroke-width="6" stroke-linecap="round"/>
 </svg>

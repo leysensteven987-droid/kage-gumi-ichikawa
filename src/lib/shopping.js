@@ -86,7 +86,7 @@ export function shareText(stops, title, isChecked = () => false) {
   for (const s of stops || []) {
     const open = s.items.filter((it) => !isChecked(it));
     if (!open.length) continue;
-    lines.push(`${s.zone.emoji} ${s.zone.label}`);
+    lines.push(s.zone.label.toUpperCase());
     for (const it of open) {
       const amt = fmtAmount(it.qty, it.unit);
       lines.push(`☐ ${it.name}${amt ? ` — ${amt}` : ""}`);

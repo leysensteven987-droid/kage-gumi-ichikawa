@@ -6,12 +6,23 @@
   "start_url": "/",
   "display": "standalone",
   "background_color": "#FFF6EA",
-  "theme_color": "#FF9DB2",
+  "theme_color": "#FFF6EA",
   "icons": [
     {
-      "src": "/icon.svg?v=2",
+      "src": "/icon.svg?v=3",
       "type": "image/svg+xml",
       "sizes": "any",
+      "purpose": "any"
+    },
+    {
+      "src": "/apple-touch-icon.png?v=3",
+      "type": "image/png",
+      "sizes": "180x180"
+    },
+    {
+      "src": "/icon-512.png?v=3",
+      "type": "image/png",
+      "sizes": "512x512",
       "purpose": "any maskable"
     }
   ]

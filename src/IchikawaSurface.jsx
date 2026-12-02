@@ -1,4 +1,5 @@
 /**
+ * @vibe-author STLE @version 14 @date 02DEC26 @comment Futari-lessen overgenomen — eigen getekende iconen i.p.v. emoji en kanji (icons.jsx), nieuw merk (mandje met blad) + PNG-iconen, tabbalk met iconen en een ronde + in het midden, één toast-vorm met ongedaan maken, sheets blijven boven het iPhone-toetsenbord, zoomen mag weer (velden 16 px), donkere modus voor de achtergrond
  * @vibe-author STLE @version 13 @date 02DEC26 @comment Revisie — weekplan per dag (dag kiezen, lege dagen, verplaatsen, restjes-dag) en gesynchroniseerd tussen gsm en laptop; porties per dag + recept-editor die herschaalt en dezelfde hoeveelheden toont als de kaart; boodschappenlijst voegt g/kg en ml/l samen, "toch nodig", lijst delen; kookmodus met dagkeuze, staptimers en scherm-aan; favorieten + kookgeschiedenis (Verras me kiest favorieten en slaat recent gegeten over)
  * @vibe-author STLE @version 12 @date 09AUG26 @comment Voorraadkast (貯) — wat al in huis is gaat van de boodschappenlijst af; afvinken in de winkel zet het in de kast, "gekookt" haalt het er weer uit, en per zone een houdbaarheidsvlag
  * @vibe-author STLE @version 11 @date 02AUG26 @comment Foto → recept — kies één of meer gefotografeerde pagina's van hetzelfde gerecht en laat de server ze met Claude uitlezen tot een echt, bewerkbaar recept
@@ -22,6 +23,9 @@ import {
   cookServings, leftoverSource, feedsDays, setDay, clearDay, swapDays, firstEmptyDay, surpriseWeek,
 } from "./lib/plan.js";
 import { buildWeekList, lineKey, displayName, shareText } from "./lib/shopping.js";
+import { Icon, Mark, zoneIcon } from "./icons.jsx";
+import { iconMarkup } from "./iconGlyphs.js";
+import { Toast, CloseButton, useViewportPin } from "./ui.jsx";
 
 /* ──────────────────────────────────────────────────────────────────────────
    ICHIKAWA · 市川 · MARKET SCOUT   (kage-gumi personal operative)
@@ -125,16 +129,16 @@ const WIDE_MQ = "(min-width: 1100px)";
 // Cuisine → food-tile glyph + PASTEL gradient. Self-contained (no external
 // images) so the surface renders identically offline on the box. The KEYS match
 // the corpus' own `cuisine` values (recipe data, so Dutch) — they are lookup
-// keys, not interface copy; the tile shows only the emoji.
+// keys, not interface copy; the tile shows only its drawn icon (src/icons.jsx).
 const CUISINE = {
-  "Midden-Oosters": { emoji: "🥙", a: "#FFE7C2", b: "#FFD3DE" },
-  "Italiaans":      { emoji: "🍝", a: "#FFE1CC", b: "#FFC7D0" },
-  "Vis":            { emoji: "🐟", a: "#D9F0F6", b: "#C7E7F2" },
-  "Amerikaans":     { emoji: "🍔", a: "#FFE9C4", b: "#FFD9AE" },
-  "Indiaas":        { emoji: "🍛", a: "#FFE6B0", b: "#FFCE8A" },
-  "Vegetarisch":    { emoji: "🥗", a: "#E4F3D9", b: "#CBEBD2" },
+  "Midden-Oosters": { icon: "wrap",  a: "#FFE7C2", b: "#FFD3DE" },
+  "Italiaans":      { icon: "pasta",  a: "#FFE1CC", b: "#FFC7D0" },
+  "Vis":            { icon: "fish",  a: "#D9F0F6", b: "#C7E7F2" },
+  "Amerikaans":     { icon: "burger",  a: "#FFE9C4", b: "#FFD9AE" },
+  "Indiaas":        { icon: "curry",  a: "#FFE6B0", b: "#FFCE8A" },
+  "Vegetarisch":    { icon: "salad",  a: "#E4F3D9", b: "#CBEBD2" },
 };
-const cuisineOf = c => CUISINE[c] || { emoji: "🍽️", a: "#FFE7C2", b: "#FFD3DE" };
+const cuisineOf = c => CUISINE[c] || { icon: "plate", a: "#FFE7C2", b: "#FFD3DE" };
 
 // Time-filter buckets (totalTime, minutes). "All" = no filter (max:null); a recipe
 // with no totalTime only ever shows there, never under a numeric bucket.
@@ -201,10 +205,10 @@ function categoryOf(r) {
 // Main-category filter chips. "all" = no filter.
 const CATEGORY_FILTERS = [
   { key: "all",     label: "All",     emoji: "" },
-  { key: "meat",    label: "Meat",    emoji: "🥩" },
-  { key: "chicken", label: "Chicken", emoji: "🐔" },
-  { key: "fish",    label: "Fish",    emoji: "🐟" },
-  { key: "veg",     label: "Veggie",  emoji: "🥗" },
+  { key: "meat",    label: "Meat",    icon: "meat" },
+  { key: "chicken", label: "Chicken", icon: "chicken" },
+  { key: "fish",    label: "Fish",    icon: "fish" },
+  { key: "veg",     label: "Veggie",  icon: "leaf" },
 ];
 
 // ─── Theme-aware ground tokens ──────────────────────────────────────────────
@@ -256,19 +260,36 @@ const CAT_META = {
   veg:     { label: "VEGGIE",  bar: MATCHA, fg: MATCHA_DP },
 };
 
-// Section heading — label + fading rule + right-hand stamp, kawaii-skinned.
+// Section heading — drawn icon + label + fading rule + right-hand stamp, kawaii-skinned.
+// `k` names an icon in src/icons.jsx (it used to be a kanji, which needs a CJK font).
 // `onCard`: inside a cream card use fixed kawaii ink; on the themed page ground
 // use KG tokens so both themes read.
 function SecTag({ k, label, right, onCard = false }) {
   const muted = onCard ? INK_SOFT : G_MUTED;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "0 0 12px" }}>
-      <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: SAKURA_DP, whiteSpace: "nowrap" }}>
-        {k} {label}
+      <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: SAKURA_DP, whiteSpace: "nowrap",
+        display: "inline-flex", alignItems: "center", gap: 7 }}>
+        {k ? <Icon name={k} size={16} stroke={2} /> : null}{label}
       </span>
       <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, ${BLUSH}, transparent)` }} />
       {right ? <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.12em", color: muted, whiteSpace: "nowrap" }}>{right}</span> : null}
     </div>
+  );
+}
+
+// An icon inside a line of text (where an emoji used to sit): text-sized, with a small gap after it.
+const I = ({ n, size = "1.15em", gap = "0.35em", ...rest }) =>
+  <Icon name={n} size={size} stroke={2} style={{ marginRight: gap }} {...rest} />;
+
+// The cuisine's drawn food icon on its pastel gradient — where the big food emoji sat.
+function CuisineBadge({ cuisine, size = 44 }) {
+  const cz = cuisineOf(cuisine);
+  return (
+    <span aria-hidden="true" style={{ width: size, height: size, flexShrink: 0, borderRadius: "50%", display: "grid", placeItems: "center",
+      background: `linear-gradient(150deg, ${cz.a}, ${cz.b})`, color: INK, boxShadow: "inset 0 0 0 1.5px rgba(255,255,255,.7)" }}>
+      <Icon name={cz.icon} size={Math.round(size * 0.56)} stroke={1.8} style={{ verticalAlign: "middle" }} />
+    </span>
   );
 }
 
@@ -358,10 +379,10 @@ function lsWrite(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); }
 
 // The three modes — each maps to one real job (couch / aisle / stove).
 const MODES = [
-  { id: "plan", k: "献", label: "Plan" },
-  { id: "lib",  k: "皿", label: "Recipes" },
-  { id: "shop", k: "買", label: "Shop" },
-  { id: "cook", k: "火", label: "Cook" },
+  { id: "plan", icon: "plan",   label: "Plan" },
+  { id: "lib",  icon: "book",   label: "Recipes" },
+  { id: "shop", icon: "basket", label: "Shop" },
+  { id: "cook", icon: "pot",    label: "Cook" },
 ];
 
 // Grocery-line identity: normalized name + canonical unit (src/lib/shopping.js),
@@ -571,8 +592,10 @@ function WakeToggle({ active }) {
     <button type="button" className="kg-ich-btn" onClick={() => setWant(w => !w)} aria-pressed={want}
       title={want ? "The screen stays on while you cook — tap to allow sleep" : "Tap to keep the screen on"}
       style={{ background: want ? "#FFF5DE" : "#fff", border: `2px solid ${want ? TAMAGO : LINE}`, borderRadius: R_PILL,
-        color: want ? "#A87410" : INK_SOFT, fontSize: 12.5, fontWeight: 800, minHeight: 40, padding: "8px 14px" }}>
-      {want ? (held ? "☀ Screen stays on" : "☀ Screen on…") : "☾ Screen may sleep"}
+        color: want ? "#A87410" : INK_SOFT, fontSize: 12.5, fontWeight: 800, minHeight: 40, padding: "8px 14px",
+        display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <Icon name={want ? "sun" : "moon"} size={16} stroke={2} />
+      {want ? (held ? "Screen stays on" : "Screen on…") : "Screen may sleep"}
     </button>
   );
 }
@@ -602,7 +625,7 @@ const fmtClock = (ms) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 
-// The method, one step per row: tap the text to tick it off, tap ⏱ to start a
+// The method, one step per row: tap the text to tick it off, tap the timer to start a
 // countdown of the step's minutes. Ticks and running timers survive a reload
 // or a locked phone (stored per recipe in localStorage, end time not tick count).
 function CookSteps({ steps, runKey }) {
@@ -656,7 +679,7 @@ function CookSteps({ steps, runKey }) {
               style={{ flexShrink: 0, width: 30, height: 30, borderRadius: "50%", border: "none", padding: 0,
                 background: done ? MATCHA : s.mode === "passive" ? RAMUNE : SAKURA, color: "#fff",
                 fontSize: 13.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>
-              {done ? "✓" : i + 1}
+              {done ? <Icon name="check" size={16} stroke={2.6} style={{ verticalAlign: "middle" }} /> : i + 1}
             </button>
             <div onClick={() => toggleDone(i)} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
               <div style={{ fontSize: 14.5, lineHeight: 1.6, color: INK, textDecoration: done ? "line-through" : "none" }}>{s.text}</div>
@@ -672,8 +695,10 @@ function CookSteps({ steps, runKey }) {
                   border: end ? "none" : `2px solid ${LINE}`,
                   background: over ? AZUKI : end ? RAMUNE_DP : "#fff", color: end ? "#fff" : INK_SOFT,
                   fontSize: 13, fontWeight: 800, fontVariantNumeric: "tabular-nums",
+                  display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5,
                   animation: over ? "ichPop .6s ease infinite alternate" : "none" }}>
-                {end ? (over ? "⏰ Done" : `⏱ ${fmtClock(left)}`) : `⏱ ${min}′`}
+                <Icon name={over ? "alarm" : "timer"} size={15} stroke={2.1} />
+                {end ? (over ? "Done" : fmtClock(left)) : `${min}′`}
               </button>
             )}
           </div>
@@ -779,7 +804,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           setPlanErr(null);
         })
         .catch(() => {
-          setPlanErr("Plan saved on this device — the server didn't answer 😖");
+          setPlanErr("Plan saved on this device — the server didn't answer.");
           setTimeout(() => setPlanErr(null), 3500);
         });
     }, 350); // a burst of taps (servings ±, ticks) goes up as one write
@@ -907,7 +932,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     })
       .then(r => { if (!r.ok) throw new Error(String(r.status)); setPantryErr(null); })
       .catch(() => {
-        setPantryErr("Saved on this phone — the server didn't answer 😖");
+        setPantryErr("Saved on this phone — the server didn't answer.");
         setTimeout(() => setPantryErr(null), 3500);
       });
     return next;
@@ -942,7 +967,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     })
       .then(r => { if (!r.ok) throw new Error(String(r.status)); setShoppingErr(null); })
       .catch(() => {
-        setShoppingErr("List saved on this phone — the server didn't answer 😖");
+        setShoppingErr("List saved on this phone — the server didn't answer.");
         setTimeout(() => setShoppingErr(null), 3500);
       });
     return next;
@@ -1004,7 +1029,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [addBusy, setAddBusy] = useState(false);   // URL request in flight
   const [addErr, setAddErr]   = useState(null);    // inline error in the sheet
   const [addDup, setAddDup]   = useState(null);    // {id,title} the link collided with
-  const [addNote, setAddNote] = useState(null);    // success toast
+  const [addNote, setAddNote] = useState(null);
+  const [addTone, setAddTone] = useState("ok"); // ok | info | error — the toast's colour + icon    // success toast
   // ── Photo inbox: photographed recipe pages waiting to be turned into recipes.
   // Pure storage — nothing here calls an AI; a Claude Code session reads the queue
   // later and writes real recipes from it.
@@ -1022,6 +1048,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [photoConvDup, setPhotoConvDup]   = useState(null); // {title, pending}
   const libRef  = useRef(null); // scroll target: empty slot / SHOP empty → bibliotheek
   const mainRef = useRef(null); // the mode scroll pane — reset scroll on mode switch
+  const rootRef = useRef(null); // the fixed app root — pinned to the visual viewport (keyboard-safe sheets)
+  useViewportPin(rootRef, !embedded);
   const searchRef = useRef(null); // desktop '/': focus the library search
 
   // Desktop-only keyboard: '/' focuses search, S / K flips the side panel.
@@ -1136,8 +1164,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const daysOf = useCallback(id => week.map((s, i) => (s && s.id === id ? i : -1)).filter(i => i >= 0), [week]);
   const countOf = useCallback(id => daysOf(id).length, [daysOf]);
 
-  const flash = useCallback((msg, ms = 3000) => {
+  const flash = useCallback((msg, ms = 3000, tone = "ok") => {
     setAddNote(msg);
+    setAddTone(tone);
     setTimeout(() => setAddNote(n => (n === msg ? null : n)), ms);
   }, []);
 
@@ -1146,7 +1175,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   function placeOnDay(id, day = null, servings = null) {
     const from = weekOffset === 0 ? thisWk.todayIdx : 0;
     const d = day != null ? day : firstEmptyDay(week, from);
-    if (d < 0) { flash("The week is full — clear a day first 🍱"); return -1; }
+    if (d < 0) { flash("The week is full — clear a day first.", 3000, "info"); return -1; }
     updateWeek(w => setDay(w, d, { id, servings: servings || servingsDefault }));
     return d;
   }
@@ -1154,7 +1183,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     const d = placeOnDay(id, pickDay);
     if (d >= 0) {
       const r = byId(id);
-      flash(`${r ? `"${r.title}"` : "Dish"} → ${DAY_ABBR[d]} 🍱`, 2200);
+      flash(`${r ? `"${r.title}"` : "Dish"} → ${DAY_ABBR[d]}`, 2200);
       if (pickDay != null) { setPickDay(null); if (!wide) setMode("plan"); }
     }
   }
@@ -1178,11 +1207,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const shuffleWeek = useCallback(() => {
     const pool = recipes.filter(r => !removedIds.has(r.id));
     if (pool.length === 0) {
-      setRemoveNote("No recipes to pick from yet — fill your library first. 🍙");
+      setRemoveNote("No recipes to pick from yet — fill your library first.");
       setTimeout(() => setRemoveNote(null), 3500);
       return;
     }
-    if (week.every(Boolean)) { flash("Every day is planned — clear a day and I'll fill it 🎲"); return; }
+    if (week.every(Boolean)) { flash("Every day is planned — clear a day and I'll fill it.", 3000, "info"); return; }
     const favorites = new Set(pool.filter(r => r.favorite).map(r => r.id));
     updateWeek(w => surpriseWeek({ week: w, pool, favorites, recentIds, catOf: id => catById.get(id) || "veg",
       servings: servingsDefault }));
@@ -1216,9 +1245,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       });
       if (!res.ok) throw new Error(String(res.status));
       setRemovedIds(prev => { const n = new Set(prev); n.delete(u.id); return n; });
-      flash(`"${u.title}" is back 🍱`, 2200);
+      flash(`"${u.title}" is back`, 2200);
     } catch {
-      flash("Couldn't bring it back 😖");
+      flash("Couldn't bring it back.", 3000, "error");
     }
   }
 
@@ -1274,7 +1303,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // ★ — a favourite is preferred by Surprise me and has its own filter.
   const toggleFavorite = useCallback(r => {
-    handleSaveRecipe(r.id, { favorite: !r.favorite }).catch(() => flash("Couldn't save the ★ — try again 😖"));
+    handleSaveRecipe(r.id, { favorite: !r.favorite }).catch(() => flash("Couldn't save the favourite — try again.", 3000, "error"));
   }, [handleSaveRecipe, flash]);
 
   // Add a recipe from a pasted URL: POST to the server (schema.org JSON-LD →
@@ -1310,7 +1339,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       });
       setAddUrl("");
       setAddOpen(false);
-      setAddNote(`"${recipe.title}" added 🍱`);
+      setAddTone("ok"); setAddNote(`"${recipe.title}" added`);
       setTimeout(() => setAddNote(null), 3500);
     } catch (err) {
       setAddErr(err.message || "adding failed");
@@ -1343,7 +1372,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) throw new Error(data.error || "the photo could not be saved");
       await loadPhotoInbox();
-      setPhotoOk("Photo saved 📷 — close this and press “Make a recipe ✨” on it.");
+      setPhotoOk("Photo saved — close this and press “Make a recipe” on it.");
       return true;
     } catch (err) {
       setPhotoErr(err.message || "the photo could not be saved");
@@ -1390,7 +1419,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       setRecipes(prev => [recipe, ...prev.filter(r => r.id !== recipe.id)]);
       setPhotoPicked([]);
       await loadPhotoInbox();
-      setAddNote(`"${recipe.title}" read from your photo 🍱`);
+      setAddTone("ok"); setAddNote(`"${recipe.title}" read from your photo`);
       setTimeout(() => setAddNote(null), 3500);
     } catch (err) {
       setPhotoConvErr(err.message || "reading the photo did not work");
@@ -1406,7 +1435,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       const res = await fetch(`/api/recipes/photo/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!res.ok) throw new Error(String(res.status));
     } catch {
-      setRemoveNote("Deleting the photo didn't work 😖");
+      setRemoveNote("Deleting the photo didn't work.");
       setTimeout(() => setRemoveNote(null), 3000);
     }
     await loadPhotoInbox();
@@ -1458,15 +1487,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Share the open part of the list as plain text (WhatsApp, Notes, a partner
   // doing the shop). Native share sheet on the phone, clipboard elsewhere.
   const shareList = useCallback(async () => {
-    const text = shareText(route.stops, `🛒 Week ${viewWk.week} — Jumbo Gent`, it => aisleChecked.has(keyOf(it)));
+    const text = shareText(route.stops, `Shopping · week ${viewWk.week} — Jumbo Gent`, it => aisleChecked.has(keyOf(it)));
     try {
       if (navigator.share) { await navigator.share({ title: "Shopping list", text }); return; }
       await navigator.clipboard.writeText(text);
-      flash("List copied — paste it anywhere 📋");
+      flash("List copied — paste it anywhere.");
     } catch (e) {
       if (e && e.name === "AbortError") return; // closed the share sheet
-      try { await navigator.clipboard.writeText(text); flash("List copied — paste it anywhere 📋"); }
-      catch { flash("Couldn't share the list 😖"); }
+      try { await navigator.clipboard.writeText(text); flash("List copied — paste it anywhere."); }
+      catch { flash("Couldn't share the list.", 3000, "error"); }
     }
   }, [route, viewWk.week, aisleChecked, flash]);
 
@@ -1573,7 +1602,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return (
           <div role="status" style={{ background: "#FFF5DE", color: "#C58A16", fontSize: 13, fontWeight: 700,
             borderRadius: R_MD, padding: "10px 14px", boxShadow: SHADOW_SOFT, lineHeight: 1.55 }}>
-            📡 Offline — the library is unreachable, so you're seeing a mini set. Your week plan and ticks are still saved.
+            <I n="offline" />Offline — the library is unreachable, so you're seeing a mini set. Your week plan and ticks are still saved.
           </div>
     );
   }
@@ -1586,10 +1615,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           <button className="kg-ich-btn" onClick={() => { setMode("cook"); setDeskSide("cook"); }}
             style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", width: "100%",
               background: CARD, border: "none", borderRadius: R_LG, padding: "12px 14px", boxShadow: SHADOW_SOFT }}>
-            <span style={{ fontSize: 27, flexShrink: 0 }}>{cuisineOf(heroRecipe.cuisine).emoji}</span>
+            <CuisineBadge cuisine={heroRecipe.cuisine} size={46} />
             <span style={{ flex: 1, minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.24em", color: SAKURA_DP }}>
-                {isToday ? "今夜 · TONIGHT" : `次 · NEXT UP · ${DAY_ABBR[hIdx]}`}{heroSrc >= 0 ? " · LEFTOVERS" : ""}
+                <I n={isToday ? "moon" : "next"} />{isToday ? "TONIGHT" : `NEXT UP · ${DAY_ABBR[hIdx]}`}{heroSrc >= 0 ? " · LEFTOVERS" : ""}
               </span>
               <span className="kg-ich-clamp1" style={{ display: "block", fontSize: 14.5, fontWeight: 800, color: INK, lineHeight: 1.35 }}>
                 {heroRecipe.title}
@@ -1597,7 +1626,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </span>
             <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 800, color: "#fff", background: SAKURA,
               borderRadius: R_PILL, padding: "8px 13px", whiteSpace: "nowrap", boxShadow: "0 6px 14px rgba(242,109,139,.3)" }}>
-              {heroSrc >= 0 ? "♻ Reheat" : `🔥 Cook · ${heroT.total}′`}
+              <I n={heroSrc >= 0 ? "reheat" : "flame"} />{heroSrc >= 0 ? "Reheat" : `Cook · ${heroT.total}′`}
             </span>
           </button>
     );
@@ -1640,7 +1669,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     const empties = week.filter(s => !s).length;
     return (
         <section>
-          <SecTag k="献" label="Week menu" right={`WEEK ${weekNr} · ${fmtD(weekDays[0])} - ${fmtD(weekDays[6])}`} />
+          <SecTag k="plan" label="Week menu" right={`WEEK ${weekNr} · ${fmtD(weekDays[0])} - ${fmtD(weekDays[6])}`} />
           {renderWeekSwitch()}
           {/* Surprise me — fills only the EMPTY days; what you planned stays */}
           <button className="kg-ich-btn" onClick={shuffleWeek} disabled={!loaded || recipes.length === 0 || empties === 0}
@@ -1650,10 +1679,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff",
               boxShadow: "0 8px 18px rgba(214,91,120,.34)", cursor: (!loaded || recipes.length === 0 || empties === 0) ? "not-allowed" : "pointer",
               opacity: (!loaded || recipes.length === 0 || empties === 0) ? 0.55 : 1 }}>
-            <span className="kg-ich-dice" aria-hidden="true" style={{ fontSize: 26, flexShrink: 0 }}>🎲</span>
+            <span className="kg-ich-dice" aria-hidden="true" style={{ flexShrink: 0, display: "inline-flex" }}><Icon name="dice" size={30} stroke={1.9} /></span>
             <span style={{ flex: 1, minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.22em", opacity: 0.9 }}>
-                お任せ · SURPRISE ME
+                SURPRISE ME
               </span>
               <span style={{ display: "block", fontSize: 14.5, fontWeight: 800, lineHeight: 1.3 }}>
                 {empties === DAYS ? "Fill my week" : empties ? `Fill the ${empties} empty ${empties === 1 ? "day" : "days"}` : "Week is full"}
@@ -1661,7 +1690,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </span>
             <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, lineHeight: 1.35, textAlign: "right",
               background: "rgba(255,255,255,.22)", borderRadius: R_MD, padding: "6px 9px" }}>
-              ★ first<br />no repeats
+              <I n="star" size="1em" gap="0.25em" fill="currentColor" />first<br />no repeats
             </span>
           </button>
           <div className="kg-ich-rail" role="list" aria-label={`Week menu with ${plannedCount} of ${DAYS} days planned`}>
@@ -1687,7 +1716,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
                     </span>
                     <span style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, width: "100%" }}>
-                      <span style={{ fontSize: 22, lineHeight: 1 }}>＋</span>
+                      <Icon name="plus" size={24} stroke={2.2} />
                       <span style={{ fontSize: 12.5, fontWeight: 700 }}>{hint}</span>
                     </span>
                   </button>
@@ -1702,16 +1731,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               return (
                 <article key={i} role="listitem" className="kg-ich-day" onClick={() => openRecipe(slot.id, i)}
                   style={{ position: "relative", minHeight: 150, background: src >= 0 ? "#F3FAFB" : CARD, borderRadius: R_MD, padding: "12px 12px 10px",
-                    display: "flex", flexDirection: "column", gap: 7, cursor: "pointer", opacity: isPast && !cooked ? 0.75 : 1,
+                    display: "flex", flexDirection: "column", gap: 7, cursor: "pointer",
+                    /* past days fade by colour, not opacity: see-through cards turn grey on the dark ground */
+                    filter: isPast && !cooked ? "saturate(.45) contrast(.9)" : undefined,
                     boxShadow: weekOffset === 0 && i === hIdx ? `0 0 0 3px ${SAKURA}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 20, color: "#C7A98F" }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : INK_SOFT }}>
-                      {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}{cooked ? " ✓" : ""}
+                      {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}{cooked ? <Icon name="check" size="1.2em" stroke={2.6} style={{ marginLeft: 4, color: MATCHA_DP }} /> : null}
                     </span>
                     <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
                   </div>
                   <div className="kg-ich-clamp" style={{ fontSize: 13.5, fontWeight: 800, color: INK, lineHeight: 1.3, flex: "0 0 auto" }}>
-                    {cz.emoji} {r.title}
+                    <I n={cz.icon} />{r.title}
                   </div>
                   <div className="kg-ich-clamp" style={{ fontSize: 11.5, color: INK_SOFT, lineHeight: 1.5, flex: 1 }}>
                     {(r.ingredients || []).slice(0, 3).map(x => displayName(x.name || "").toLowerCase()).join(" · ")}
@@ -1719,13 +1750,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.1em", color: CAT_META[c].fg }}>
                     <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[c].bar, flexShrink: 0 }} />
                     {CAT_META[c].label}{time && src < 0 ? ` · ${time}′` : ""}
-                    <span style={{ marginLeft: "auto", color: INK_SOFT, letterSpacing: "0.04em" }}>👥 {slot.servings}</span>
+                    <span style={{ marginLeft: "auto", color: INK_SOFT, letterSpacing: "0.04em", display: "inline-flex", alignItems: "center" }}><I n="users" gap="0.2em" />{slot.servings}</span>
                   </div>
                   {src >= 0 && (
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4, alignSelf: "flex-start",
                       fontSize: 9.5, fontWeight: 800, letterSpacing: "0.1em", color: RAMUNE_DP,
                       background: "#E4F3F5", borderRadius: R_PILL, padding: "3px 8px" }}>
-                      ♻ LEFTOVERS FROM {DAY_ABBR[src]}
+                      <Icon name="reheat" size={12} stroke={2.2} />LEFTOVERS FROM {DAY_ABBR[src]}
                     </span>
                   )}
                   {feeds.length > 0 && (
@@ -1788,7 +1819,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return (
           <section style={{ background: RICE2, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.24em", textTransform: "uppercase", color: MATCHA_DP }}>均 · {weekOffset === 1 ? "Next week" : "This week"}</span>
+              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.24em", textTransform: "uppercase", color: MATCHA_DP }}><I n="scale" />{weekOffset === 1 ? "Next week" : "This week"}</span>
               <Mascot type="tamago" size={30} bob={false} style={{ marginLeft: "auto", marginTop: -4 }} />
             </div>
             {[
@@ -1832,7 +1863,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     if (!items.length) return null;
     return (
       <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 16px 10px", boxShadow: SHADOW_SOFT }}>
-        <SecTag onCard k="歴" label="Recently cooked" right={`${history.length} IN THE LOG`} />
+        <SecTag onCard k="history" label="Recently cooked" right={`${history.length} IN THE LOG`} />
         {items.map(h => {
           const r = byId(h.recipeId);
           return (
@@ -1840,8 +1871,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 40, textAlign: "left",
                 background: "transparent", border: "none", borderBottom: `1px solid ${LINE}`, padding: "4px 0", color: INK }}>
               <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", color: INK_SOFT, minWidth: 48, fontVariantNumeric: "tabular-nums" }}>{fmtISO(h.date)}</span>
-              <span className="kg-ich-clamp1" style={{ flex: 1, fontSize: 13.5, fontWeight: 700 }}>{r?.favorite ? "★ " : ""}{h.title}</span>
-              {h.servings ? <span style={{ fontSize: 11.5, fontWeight: 800, color: INK_SOFT }}>👥 {h.servings}</span> : null}
+              <span className="kg-ich-clamp1" style={{ flex: 1, fontSize: 13.5, fontWeight: 700 }}>{r?.favorite ? <I n="star" fill="currentColor" style={{ marginRight: "0.3em", color: "#E0A21B" }} /> : null}{h.title}</span>
+              {h.servings ? <span style={{ fontSize: 11.5, fontWeight: 800, color: INK_SOFT, whiteSpace: "nowrap" }}><I n="users" gap="0.2em" />{h.servings}</span> : null}
             </button>
           );
         })}
@@ -1853,14 +1884,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   function renderLibrary() {
     return (
         <section ref={libRef} style={{ scrollMarginTop: 12 }}>
-          <SecTag k="皿" label="Library" right={loaded ? `${shown.length} RECIPES` : "LOADING…"} />
+          <SecTag k="book" label="Library" right={loaded ? `${shown.length} RECIPES` : "LOADING…"} />
           {pickDay != null ? (
             /* picking for one day — the next ＋ lands there */
             <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, background: "#FFF0F3",
               border: `2px solid ${SAKURA}`, borderRadius: R_LG, padding: "10px 12px", margin: "0 0 12px" }}>
-              <span style={{ fontSize: 20 }}>🍱</span>
+              <Icon name="plan" size={22} stroke={2} />
               <span style={{ flex: 1, fontSize: 13.5, fontWeight: 800, color: SAKURA_DP, lineHeight: 1.4 }}>
-                Choosing for {DAY_FULL[pickDay].toLowerCase()} {fmtD(weekDays[pickDay])} — tap ＋ on a dish
+                Choosing for {DAY_FULL[pickDay].toLowerCase()} {fmtD(weekDays[pickDay])} — tap + on a dish
               </span>
               <button className="kg-ich-btn" onClick={() => setPickDay(null)}
                 style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
@@ -1868,7 +1899,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </div>
           ) : (
             <p style={{ fontSize: 13, color: G_MUTED, margin: "0 0 12px", lineHeight: 1.6 }}>
-              ＋ puts a dish on the next free day — or tap a day on the week menu first to choose it. 🍱
+              + puts a dish on the next free day — or tap a day on the week menu first to choose it.
             </p>
           )}
 
@@ -1878,7 +1909,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               minHeight: 48, marginBottom: 12, background: "#fff", border: `2px dashed ${MATCHA}`,
               borderRadius: R_LG, color: MATCHA_DP, fontFamily: F_DISPLAY, fontSize: 14.5, fontWeight: 800,
               boxShadow: SHADOW_SOFT }}>
-            <span style={{ fontSize: 17, lineHeight: 1 }}>＋</span> Add a recipe · 🔗 or 📷
+            <Icon name="plus" size={19} stroke={2.4} /> Add a recipe <span style={{ display: "inline-flex", gap: 4, opacity: .85 }}><Icon name="link" size={16} /><Icon name="camera" size={16} /></span>
           </button>
 
           {/* ── photo inbox: photographed recipe pages still waiting ──
@@ -1888,7 +1919,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <div className="kg-ich-card" style={{ background: CARD, borderRadius: R_LG, padding: "12px 12px 10px",
               marginBottom: 12, boxShadow: SHADOW_SOFT, border: `2px dashed ${BLUSH}` }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
-                <span aria-hidden="true" style={{ fontSize: 16, lineHeight: 1 }}>📷</span>
+                <Icon name="camera" size={18} stroke={2} />
                 <span style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: INK }}>
                   {photoInbox.length} photo{photoInbox.length === 1 ? "" : "s"} waiting to be read
                 </span>
@@ -1924,7 +1955,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       aria-label={`delete photo${p.note ? ` (${p.note})` : ""}`}
                       style={{ position: "absolute", top: 4, right: 4, width: 24, height: 24, borderRadius: "50%",
                         border: "none", background: "rgba(255,255,255,.9)", color: AZUKI, fontSize: 12,
-                        fontWeight: 800, lineHeight: 1, padding: 0 }}>✕</button>
+                        fontWeight: 800, lineHeight: 1, padding: 0, display: "grid", placeItems: "center" }}><Icon name="close" size={14} stroke={2.6} /></button>
                     {p.note && (
                       <div title={p.note} style={{ fontSize: 10.5, fontWeight: 700, color: INK_SOFT, marginTop: 4,
                         lineHeight: 1.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -1939,7 +1970,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               {photoConvErr && (
                 <div role="alert" style={{ background: "#FFECEF", color: AZUKI, fontSize: 12.5, fontWeight: 700,
                   borderRadius: R_MD, padding: "9px 12px", lineHeight: 1.5, marginTop: 10 }}>
-                  {photoConvDup ? "🍱" : "😖"} {photoConvErr}
+                  <I n={photoConvDup ? "book" : "alert"} />{photoConvErr}
                   {/* two dishes really can share a name — the refusal must not be
                       a dead end, and the reading is already paid for */}
                   {photoConvDup?.pending && (
@@ -1958,7 +1989,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 <p style={{ flex: "1 1 140px", fontSize: 11.5, color: G_MUTED, margin: 0, lineHeight: 1.5 }}>
                   {photoPicked.length > 1
                     ? `${photoPicked.length} pages → one recipe`
-                    : "Tap the pages of one dish, then read them 🍙"}
+                    : "Tap the pages of one dish, then read them"}
                 </p>
                 <button className="kg-ich-btn" onClick={handlePhotosToRecipe}
                   disabled={photoConvBusy || !photoPicked.length}
@@ -1966,7 +1997,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     borderRadius: R_PILL, color: "#fff", fontSize: 13.5, fontWeight: 800, minHeight: 44,
                     padding: "10px 18px", boxShadow: photoConvBusy || !photoPicked.length ? "none" : SHADOW_SOFT,
                     cursor: photoConvBusy || !photoPicked.length ? "not-allowed" : "pointer" }}>
-                  {photoConvBusy ? "Reading…" : "Make a recipe ✨"}
+                  {photoConvBusy ? "Reading…" : <><I n="sparkle" />Make a recipe</>}
                 </button>
               </div>
             </div>
@@ -1975,7 +2006,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           {/* keyword search */}
           <div style={{ position: "relative", marginBottom: 12 }}>
             <span aria-hidden="true" style={{ position: "absolute", left: 16, top: "50%",
-              transform: "translateY(-50%)", fontSize: 15, pointerEvents: "none" }}>🔍</span>
+              transform: "translateY(-50%)", fontSize: 15, pointerEvents: "none", color: INK_SOFT, display: "inline-flex" }}><Icon name="search" size={18} stroke={2.1} /></span>
             <input type="text" className="kg-ich-search-input" ref={searchRef} value={search}
               onChange={e => setSearch(e.target.value)}
               placeholder="Search by name, ingredient or tag…" />
@@ -1983,8 +2014,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               <button className="kg-ich-btn" onClick={() => setSearch("")} aria-label="clear search"
                 style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)",
                   width: 34, height: 34, borderRadius: "50%", border: "none", background: "transparent",
-                  color: INK_SOFT, fontSize: 15, lineHeight: 1 }}>
-                ✕
+                  color: INK_SOFT, fontSize: 15, lineHeight: 1, display: "grid", placeItems: "center", padding: 0 }}>
+                <Icon name="close" size={18} stroke={2.2} />
               </button>
             )}
           </div>
@@ -1995,7 +2026,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               style={{ background: favOnly ? TAMAGO : "#fff", border: "none", borderRadius: R_PILL,
                 color: favOnly ? INK : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
                 whiteSpace: "nowrap", flexShrink: 0, boxShadow: favOnly ? "0 6px 14px rgba(255,206,99,.45)" : SHADOW_SOFT }}>
-              ★ Favourites
+              <I n="star" fill={favOnly ? "currentColor" : "none"} />Favourites
             </button>
             {CATEGORY_FILTERS.map(c => {
               const on = cat === c.key;
@@ -2005,7 +2036,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     color: on ? "#fff" : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
                     whiteSpace: "nowrap", flexShrink: 0,
                     boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
-                  {c.emoji ? `${c.emoji} ${c.label}` : c.label}
+                  {c.icon ? <><I n={c.icon} />{c.label}</> : c.label}
                 </button>
               );
             })}
@@ -2013,7 +2044,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
           {/* time chips */}
           <div className="kg-ich-chiprow" role="group" aria-label="filter by cooking time">
-            <span style={{ fontSize: 12.5, fontWeight: 800, color: G_MUTED, alignSelf: "center", flexShrink: 0 }}>⏱</span>
+            <span style={{ fontSize: 12.5, fontWeight: 800, color: G_MUTED, alignSelf: "center", flexShrink: 0, display: "inline-flex" }}><Icon name="timer" size={18} stroke={2} /></span>
             {TIME_BUCKETS.map(b => {
               const on = timeMax === b.max;
               return (
@@ -2067,7 +2098,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           {loaded && shown.length === 0 && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "48px 0", color: G_MUTED }}>
               <Mascot type="onigiri" size={72} bob={false} />
-              <span style={{ fontSize: 15, fontWeight: 700 }}>No recipes found 🍙</span>
+              <span style={{ fontSize: 15, fontWeight: 700 }}>No recipes found</span>
             </div>
           )}
 
@@ -2094,7 +2125,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     borderRadius: R_MD, overflow: "hidden", cursor: "pointer",
                     background: `linear-gradient(150deg, ${cz.a}, ${cz.b})`,
                     display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    <span style={{ fontSize: 30 }}>{cz.emoji}</span>
+                    <Icon name={cz.icon} size={30} stroke={1.7} style={{ color: INK, opacity: .8 }} />
                     {r.image && (
                       <img src={r.image} alt="" loading="lazy"
                         onError={e => { e.currentTarget.style.display = "none"; }}
@@ -2109,7 +2140,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, flexWrap: "wrap",
                       letterSpacing: "0.12em", marginTop: 4, color: CAT_META[c].fg }}>
                       <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[c].bar, flexShrink: 0 }} />
-                      {CAT_META[c].label}{time ? ` · ⏱ ${time}′` : ""}
+                      {CAT_META[c].label}{time ? ` · ${time}′` : ""}
                       {inPlan && (
                         <span style={{ color: "#fff", background: SAKURA, borderRadius: R_PILL, padding: "1px 7px", letterSpacing: "0.08em" }}>
                           {onDays.map(i => DAY_ABBR[i]).join("·")}
@@ -2127,8 +2158,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                         aria-label={r.favorite ? `Unstar "${r.title}"` : `Star "${r.title}" as a favourite`}
                         title={r.favorite ? "Favourite — tap to unstar" : "Mark as favourite"}
                         style={{ width: 34, height: 34, borderRadius: "50%", border: "none", background: r.favorite ? "#FFF3D1" : "transparent",
-                          color: r.favorite ? "#E0A21B" : "#D8C4B0", fontSize: 19, lineHeight: 1, padding: 0 }}>
-                        {r.favorite ? "★" : "☆"}
+                          color: r.favorite ? "#E0A21B" : "#C7A98F", fontSize: 19, lineHeight: 1, padding: 0, display: "grid", placeItems: "center" }}>
+                        <Icon name="star" size={20} stroke={1.9} fill={r.favorite ? "currentColor" : "none"} />
                       </button>
                       <button className="kg-ich-btn" onClick={() => addToPlan(r.id)} disabled={full}
                         title={full ? "The week is full" : `On ${target}`} aria-label={`Put "${r.title}" on ${target || "the week"}`}
@@ -2136,7 +2167,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                           border: "none", background: pickDay != null ? SAKURA : "#fff",
                           color: full ? "#D8C4B0" : pickDay != null ? "#fff" : SAKURA_DP, fontSize: pickDay != null ? 12.5 : 22, lineHeight: 1, fontWeight: 800,
                           boxShadow: SHADOW_SOFT, cursor: full ? "not-allowed" : "pointer", opacity: full ? 0.6 : 1, whiteSpace: "nowrap" }}>
-                        {pickDay != null ? `＋ ${target}` : "+"}
+                        {pickDay != null ? <><I n="plus" gap="0.2em" />{target}</> : <Icon name="plus" size={22} stroke={2.4} style={{ verticalAlign: "middle" }} />}
                       </button>
                     </div>
                     <button className="kg-ich-btn" onClick={() => handleRemove(r)}
@@ -2172,7 +2203,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     const total = toBuy.length;
     return (
       <div style={PANE}>
-        <SecTag k="買" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
+        <SecTag k="basket" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
         {renderWeekSwitch()}
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
           <div style={{ flex: "1 1 220px" }}>
@@ -2182,7 +2213,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <button className="kg-ich-btn" onClick={shareList} aria-label="Share or copy the shopping list"
               style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: RAMUNE_DP,
                 fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
-              📤 Share list
+              <I n="share" />Share list
             </button>
           )}
         </div>
@@ -2194,29 +2225,29 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               /* the list isn't empty — the kitchen already answers it */
               <>
                 <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-                  Nothing to buy. All {covered.length} ingredients for this week are already in your kitchen 🫙
+                  Nothing to buy. All {covered.length} ingredients for this week are already in your kitchen.
                 </span>
                 <button className="kg-ich-btn" onClick={() => setShowPantry(true)}
                   style={{ background: MATCHA_DP, border: "none", borderRadius: R_PILL, color: "#fff",
                     fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
-                  🫙 Open your pantry
+                  <I n="jar" />Open your pantry
                 </button>
               </>
             ) : (
               <>
                 <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-                  Your list is still empty. Fill the week menu — or add something by hand above — and the scout will sort your groceries aisle by aisle. 🐾
+                  Your list is still empty. Fill the week menu — or add something by hand above — and the scout will sort your groceries aisle by aisle.
                 </span>
                 <button className="kg-ich-btn" onClick={goPlanLibrary}
                   style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
                     fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
-                  献 To your week plan
+                  <I n="plan" />To your week plan
                 </button>
                 {pantry.length > 0 && (
                   <button className="kg-ich-btn" onClick={() => setShowPantry(true)}
                     style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
                       fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
-                    🫙 Pantry · {pantry.length}
+                    <I n="jar" />Pantry · {pantry.length}
                   </button>
                 )}
               </>
@@ -2228,7 +2259,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 10px", boxShadow: SHADOW_SOFT }}>
               <div className="kg-ich-trail" role="list" aria-label="Walking route through the store">
                 <span role="listitem" style={{ flexShrink: 0, fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", color: INK_SOFT,
-                  border: `2px dashed ${LINE}`, borderRadius: R_PILL, padding: "6px 11px", whiteSpace: "nowrap" }}>🚪 ENTRANCE</span>
+                  border: `2px dashed ${LINE}`, borderRadius: R_PILL, padding: "6px 11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center" }}><I n="door" />ENTRANCE</span>
                 {route.stops.map((s, i) => {
                   const done = s.items.every(it => aisleChecked.has(keyOf(it)));
                   return (
@@ -2241,7 +2272,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                         <span style={{ color: done ? "rgba(255,255,255,.85)" : MATCHA_DP, fontVariantNumeric: "tabular-nums" }}>
                           {String(i + 1).padStart(2, "0")}
                         </span>
-                        {s.zone.emoji} {s.zone.label}
+                        <I n={zoneIcon(s.zone)} />{s.zone.label}
                         {done && <Paw size={13} color="#fff" className="kg-ich-stamp" />}
                       </span>
                     </span>
@@ -2253,7 +2284,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   color: allDone ? "#fff" : INK_SOFT, background: allDone ? SAKURA : "transparent",
                   border: allDone ? "2px solid transparent" : `2px dashed ${LINE}`,
                   borderRadius: R_PILL, padding: "6px 11px" }}>
-                  🛒 CHECKOUT{allDone ? " 🎉" : ""}
+                  <I n="cart" />CHECKOUT{allDone ? <Icon name="party" size="1.15em" stroke={2} style={{ marginLeft: "0.35em" }} /> : null}
                 </span>
               </div>
               <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 4px 4px", lineHeight: 1.55 }}>
@@ -2263,7 +2294,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 style={{ width: "100%", marginTop: 6, background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`,
                   color: "#fff", border: "none", borderRadius: R_PILL, fontSize: 14.5, fontWeight: 800,
                   minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(214,91,120,.34)" }}>
-                🗺️ View floorplan · Jumbo Gent
+                <I n="map" />View floorplan · Jumbo Gent
               </button>
             </section>
 
@@ -2276,7 +2307,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 2 }}>
                       <span style={{ fontSize: 12, fontWeight: 800, color: MATCHA_DP, fontVariantNumeric: "tabular-nums" }}>{String(i + 1).padStart(2, "0")}</span>
                       <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.16em", textTransform: "uppercase", color: done ? MATCHA_DP : INK_SOFT }}>
-                        {s.zone.emoji} {s.zone.label}
+                        <I n={zoneIcon(s.zone)} />{s.zone.label}
                       </span>
                       <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, ${LINE}, transparent)` }} />
                       {done
@@ -2292,14 +2323,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                           <span className="kg-ich-gnm">{it.name}</span>
                           {it.manual && (
                             <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", color: MATCHA_DP,
-                              background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>＋ ADDED</span>
+                              background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>+ ADDED</span>
                           )}
                           {it.forced && (
                             <span role="button" tabIndex={0} title="bought in full even though the pantry has some — tap to undo"
                               onClick={e => { e.preventDefault(); e.stopPropagation(); toggleForced(keyOf(it)); }}
                               onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleForced(keyOf(it)); } }}
                               style={{ fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", color: AZUKI, cursor: "pointer",
-                                background: "#FFECEF", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>NEED ANYWAY ✕</span>
+                                background: "#FFECEF", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>NEED ANYWAY</span>
                           )}
                           {it.days && it.days.length > 0 && (
                             <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.12em", color: "#C58A16",
@@ -2311,7 +2342,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                           {it.have > 0 && (
                             <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.1em", color: MATCHA_DP,
                               background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 7px", whiteSpace: "nowrap" }}>
-                              🫙 {fmtAmount(it.have, it.unit)}
+                              <I n="jar" gap="0.2em" />{fmtAmount(it.have, it.unit)}
                             </span>
                           )}
                           {it.qty ? (
@@ -2324,8 +2355,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                               onClick={e => { e.preventDefault(); e.stopPropagation(); removeManualLine(it.name, it.rawUnit ?? it.unit); }}
                               onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); removeManualLine(it.name, it.rawUnit ?? it.unit); } }}
                               style={{ flexShrink: 0, fontSize: 14, color: INK_SOFT, fontWeight: 800, padding: "2px 6px",
-                                cursor: "pointer", borderRadius: 8 }}>
-                              ✕
+                                cursor: "pointer", borderRadius: 8, display: "inline-flex" }}>
+                              <Icon name="close" size={16} stroke={2.4} />
                             </span>
                           )}
                         </label>
@@ -2352,12 +2383,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     style={{ width: "100%", marginTop: 8, background: `linear-gradient(150deg, ${MATCHA}, ${MATCHA_DP})`,
                       border: "none", borderRadius: R_PILL, color: "#fff", fontSize: 14.5, fontWeight: 800,
                       minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(95,174,119,.34)" }}>
-                    🫙 Put {checkedCount} away in the pantry
+                    <I n="jar" />Put {checkedCount} away in the pantry
                   </button>
                   <button className="kg-ich-btn" onClick={() => setAisleChecked(new Set())}
                     style={{ width: "100%", marginTop: 6, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
                       color: INK_SOFT, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
-                    🐾 New round — clear ticks
+                    <I n="repeat" />New round — clear ticks
                   </button>
                 </>
               )}
@@ -2368,7 +2399,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 display: "flex", alignItems: "center", gap: 14, animation: "ichPop .25s ease" }}>
                 <Mascot type="cat" size={58} />
                 <div>
-                  <div style={{ fontFamily: F_DISPLAY, fontSize: 16, fontWeight: 800, color: MATCHA_DP }}>Round complete! 🎉</div>
+                  <div style={{ fontFamily: F_DISPLAY, fontSize: 16, fontWeight: 800, color: MATCHA_DP }}><I n="party" />Round complete!</div>
                   <div style={{ fontSize: 13, color: INK_SOFT, lineHeight: 1.55 }}>Everything's in — the scout stamps your card and walks you to the checkout.</div>
                 </div>
                 <Paw size={26} color={SAKURA_DP} className="kg-ich-stamp" style={{ marginLeft: "auto", flexShrink: 0 }} />
@@ -2382,14 +2413,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             there are still groceries to fetch or the week is fully covered. */}
         {loaded && covered.length > 0 && (
           <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 16px 12px", boxShadow: SHADOW_SOFT }}>
-            <SecTag onCard k="貯" label="Already yours" right={`${covered.length} NOT REBOUGHT`} />
+            <SecTag onCard k="jar" label="Already yours" right={`${covered.length} NOT REBOUGHT`} />
             {covered.map((it, i) => {
               const held = pantryBy.get(stockKey(it.name, it.unit));
               const age = held ? ageOf(held, today, STORE) : null;
               return (
                 <div key={`${keyOf(it)}_${i}`} style={{ display: "flex", alignItems: "center", gap: 9, minHeight: 44,
                   padding: "4px 0", borderBottom: i < covered.length - 1 ? `1px solid ${LINE}` : "none" }}>
-                  <span style={{ flexShrink: 0, fontSize: 13 }}>{age?.stale ? "⏳" : "🫙"}</span>
+                  <span style={{ flexShrink: 0, display: "inline-flex", color: age?.stale ? "#C58A16" : MATCHA_DP }}><Icon name={age?.stale ? "hourglass" : "jar"} size={16} stroke={2} /></span>
                   <span style={{ flex: 1, fontSize: 14, fontWeight: 600, color: INK, lineHeight: 1.4 }}>{it.name}</span>
                   {age && (
                     <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.1em", whiteSpace: "nowrap",
@@ -2412,12 +2443,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               );
             })}
             <p style={{ fontSize: 12, color: INK_SOFT, margin: "10px 0 4px", lineHeight: 1.55 }}>
-              Left off the list because it's still in the kitchen. ⏳ means it's past its usual shelf life — worth a sniff before you count on it. "Need it" puts a line back on the list.
+              Left off the list because it's still in the kitchen. The hourglass means it's past its usual shelf life — worth a sniff before you count on it. "Need it" puts a line back on the list.
             </p>
             <button className="kg-ich-btn" onClick={() => setShowPantry(true)}
               style={{ width: "100%", marginTop: 4, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
                 color: INK_SOFT, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
-              🫙 Open your pantry · {pantry.length}
+              <I n="jar" />Open your pantry · {pantry.length}
             </button>
           </section>
         )}
@@ -2427,11 +2458,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   /* ═══════════════════ 火 COOK — the stove job ═══════════════════ */
   function renderKook() {
-    if (!loaded) return <div style={PANE}><SecTag k="火" label="Cooking mode" />{loadingCard}</div>;
+    if (!loaded) return <div style={PANE}><SecTag k="pot" label="Cooking mode" />{loadingCard}</div>;
     if (!heroRecipe || !heroT) {
       return (
         <div style={PANE}>
-          <SecTag k="火" label="Cooking mode" />
+          <SecTag k="pot" label="Cooking mode" />
           <div style={{ background: CARD, borderRadius: R_LG, padding: "36px 20px", boxShadow: SHADOW_SOFT,
             display: "flex", flexDirection: "column", alignItems: "center", gap: 12, textAlign: "center", color: INK_SOFT }}>
             <Mascot type="onigiri" size={72} />
@@ -2441,7 +2472,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <button className="kg-ich-btn" onClick={() => { setWeekOffset(0); setMode("plan"); }}
               style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
                 fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
-              献 To your week plan
+              <I n="plan" />To your week plan
             </button>
           </div>
         </div>
@@ -2463,7 +2494,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 style={{ background: on ? SAKURA : "#fff", border: "none", borderRadius: R_PILL, flexShrink: 0,
                   color: on ? "#fff" : i === thisWk.todayIdx ? SAKURA_DP : INK_SOFT, fontSize: 12.5, fontWeight: 800,
                   padding: "8px 13px", whiteSpace: "nowrap", boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
-                {DAY_ABBR[i]}{i === thisWk.todayIdx ? " · today" : ""}{left ? " ♻" : ""}{done ? " ✓" : ""}
+                {DAY_ABBR[i]}{i === thisWk.todayIdx ? " · today" : ""}{left ? <Icon name="reheat" size="1.05em" stroke={2.2} style={{ marginLeft: 4 }} /> : null}{done ? <Icon name="check" size="1.1em" stroke={2.6} style={{ marginLeft: 4 }} /> : null}
               </button>
             );
           })}
@@ -2472,20 +2503,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {/* the dish — facts + act/wait split */}
         <section style={{ position: "relative", background: CARD, borderRadius: R_LG, padding: "18px 18px 20px",
           boxShadow: SHADOW_SOFT, overflow: "hidden" }}>
-          <span aria-hidden="true" style={{ position: "absolute", right: 8, top: -6, fontSize: 76, opacity: 0.13, pointerEvents: "none" }}>
-            {cuisineOf(heroRecipe.cuisine).emoji}
+          <span aria-hidden="true" style={{ position: "absolute", right: 6, top: 4, opacity: 0.12, pointerEvents: "none", color: SAKURA_DP }}>
+            <Icon name={cuisineOf(heroRecipe.cuisine).icon} size={86} stroke={1.4} />
           </span>
           <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.26em", textTransform: "uppercase", color: SAKURA_DP, marginBottom: 8 }}>
-            今夜 · {isToday ? "What's for dinner tonight" : "Planned"} · {DAY_FULL[hIdx]} {fmtD(thisDays[hIdx])}
+            <I n="moon" />{isToday ? "What's for dinner tonight" : "Planned"} · {DAY_FULL[hIdx]} {fmtD(thisDays[hIdx])}
           </div>
           <h2 className="kg-ich-title" onClick={() => setDetailCtx({ id: heroRecipe.id, day: hIdx, weekKey: thisWk.key })}
             style={{ fontFamily: F_DISPLAY, fontSize: 22, fontWeight: 800, color: INK, lineHeight: 1.25, margin: "0 0 6px" }}>
-            {heroRecipe.favorite ? "★ " : ""}{heroRecipe.title}
+            {heroRecipe.favorite ? <I n="star" fill="currentColor" style={{ marginRight: "0.3em", color: "#E0A21B" }} /> : null}{heroRecipe.title}
           </h2>
           {heroSrc >= 0 && (
             <div style={{ background: "#E4F3F5", color: RAMUNE_DP, fontSize: 13.5, fontWeight: 800, borderRadius: R_MD,
               padding: "10px 13px", margin: "6px 0 12px", lineHeight: 1.5 }}>
-              ♻ Leftovers — {DAY_FULL[heroSrc].toLowerCase()} cooked enough for today. Just reheat {heroServ} {heroServ === 1 ? "serving" : "servings"}.
+              <I n="reheat" />Leftovers — {DAY_FULL[heroSrc].toLowerCase()} cooked enough for today. Just reheat {heroServ} {heroServ === 1 ? "serving" : "servings"}.
             </div>
           )}
           {heroRecipe.subtitle && heroSrc < 0 && (
@@ -2523,7 +2554,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           </div>
           {heroT.tip && heroSrc < 0 && (
             <p style={{ margin: "13px 0 0", fontSize: 13, lineHeight: 1.6, color: INK_SOFT, borderLeft: `3px solid ${RAMUNE}`, paddingLeft: 12 }}>
-              💡 {heroT.tip}
+              <I n="bulb" />{heroT.tip}
             </p>
           )}
           <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap", alignItems: "center" }}>
@@ -2539,14 +2570,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {heroSrc < 0 && (<>
         {/* mise en place — scaled to what this day cooks */}
         <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
-          <SecTag onCard k="皿" label="Mise en place" right={`${heroServ} SERVINGS`} />
+          <SecTag onCard k="list" label="Mise en place" right={`${heroServ} SERVINGS`} />
           {(heroRecipe.ingredients || []).map((ing, i) => (
             <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
               minHeight: 42, padding: "3px 0", borderBottom: `1px solid ${LINE}`, fontSize: 14 }}>
               <span style={{ flex: 1, fontWeight: 600, color: INK }}>{displayName(ing.name)}</span>
-              {/* a 🫙 means this one comes off the shelf, not out of a shopping bag */}
+              {/* a jar means this one comes off the shelf, not out of a shopping bag */}
               {pantryBy.has(stockKey(ing.name, ing.unit)) && (
-                <span title="in your pantry" style={{ fontSize: 12, flexShrink: 0 }}>🫙</span>
+                <span title="in your pantry" style={{ flexShrink: 0, display: "inline-flex", color: MATCHA_DP }}><Icon name="jar" size={15} stroke={2} /></span>
               )}
               <span style={{ fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                 {ingAmount(ing, scale)}
@@ -2562,13 +2593,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               color: heroCooked ? INK_SOFT : "#fff", fontSize: 14.5, fontWeight: 800,
               minHeight: 48, padding: "12px 20px",
               boxShadow: heroCooked ? "none" : "0 8px 18px rgba(95,174,119,.34)" }}>
-            {heroCooked ? "↩︎ Not cooked after all — put it back" : "✓ Cooked it — take it from the pantry"}
+            {heroCooked ? <><I n="undo" />Not cooked after all — put it back</> : <><I n="check" />Cooked it — take it from the pantry</>}
           </button>
         </section>
 
         {/* the method, step by step — tap a step when it's done, start its timer */}
         <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
-          <SecTag onCard k="火" label="Method" right={`${heroT.steps.length} STEPS`} />
+          <SecTag onCard k="flame" label="Method" right={`${heroT.steps.length} STEPS`} />
           <CookSteps key={`${thisWk.key}:${hIdx}:${heroRecipe.id}`} steps={heroT.steps} runKey={`${heroRecipe.id}`} />
         </section>
         </>)}
@@ -2587,19 +2618,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const navBadge = {
     plan: plannedCount ? `${plannedCount}/${DAYS}` : "",
     lib: loaded ? String(recipes.length) : "",
-    shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} left` : "✓ done") : (covered.length ? "🫙 covered" : ""),
+    shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} left` : "all done") : (covered.length ? "covered" : ""),
     cook: heroT ? `${heroT.total}′` : "",
   };
 
   return (
-    <div className={wide ? "kg-ichikawa kg-ich--wide" : "kg-ichikawa"} data-kg-component="ichikawa-surface" data-kg-owner="kg"
+    <div ref={rootRef} className={wide ? "kg-ichikawa kg-ich--wide" : "kg-ichikawa"} data-kg-component="ichikawa-surface" data-kg-owner="kg"
       style={{ position: embedded ? "absolute" : "fixed", inset: 0, display: "flex", flexDirection: "column", overflow: "hidden",
         background: G_BG,
         backgroundImage: `radial-gradient(${G_DOTS} 1.6px, transparent 1.7px)`,
         backgroundSize: "24px 24px",
         color: G_TEXT, fontFamily: F_ROUND, lineHeight: 1.5,
-        /* scroll yes, pinch/double-tap zoom no */
-        touchAction: "pan-x pan-y",
+        /* scroll and pinch-zoom yes (zooming is an accessibility need), double-tap zoom no.
+           iOS auto-zooms only on a focused field under 16px — every field is 16px, so no lock. */
+        touchAction: "manipulation",
         WebkitFontSmoothing: "antialiased" }}>
       <style>{`
         /* Self-hosted (latin subset) for offline PWA — was a Google-Fonts @import. */
@@ -2618,6 +2650,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
         .kg-ichikawa *{box-sizing:border-box;}
+        /* Dark mode (ported from Futari): only the page GROUND and text written directly on it turn
+           dark — the --kg-* veil tokens the G_* constants already read. Cards are fixed cream islands
+           with plum ink by design, so they read the same in both themes. */
+        @media(prefers-color-scheme:dark){.kg-ichikawa{--kg-bg-page:#221B20;--kg-text-body:#F6E9EE;--kg-text-muted:#C9B3BC;--kg-border:#3E3138;}}
+        /* Vertical scrolling only: nothing moves the page sideways (Futari lesson). The strips that
+           are MEANT to scroll sideways (week rail, chips, paw trail) are their own scrollers. */
+        .kg-ichikawa{overscroll-behavior:none;}
+        .kg-ich-ico{pointer-events:none;}
         .kg-ichikawa ::-webkit-scrollbar{width:7px;height:7px;}
         .kg-ichikawa ::-webkit-scrollbar-track{background:transparent;}
         .kg-ichikawa ::-webkit-scrollbar-thumb{background:${LINE};border-radius:7px;}
@@ -2690,12 +2730,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           .kg-ich-card,.kg-ich-btn,.kg-ich-chip,.kg-ich-day{transition:none;}}
       `}</style>
 
-      {/* ── compact header — kawaii wordmark, week stamp, scout, exit ── */}
+      {/* ── compact header — drawn basket mark + wordmark, week stamp, pantry, scout, exit ── */}
       <header style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 12,
         padding: "10px 16px", borderBottom: `1px solid ${LINE}`,
         background: "linear-gradient(160deg,#FFFDFB,#FFF0E4)", boxShadow: SHADOW_SOFT }}>
-        <span style={{ fontFamily: F_ROUND, fontSize: 27, fontWeight: 800, color: SAKURA,
-          textShadow: "2px 2px 0 #FFE3EA", lineHeight: 0.9, flexShrink: 0 }}>市川</span>
+        <Mark size={40} />
         <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span style={{ fontFamily: F_DISPLAY, fontSize: 17, fontWeight: 800, letterSpacing: 0.4, color: INK, whiteSpace: "nowrap" }}>
@@ -2719,15 +2758,16 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           )}
           <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
             style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
-              color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap" }}>
-            🫙{pantry.length ? ` ${pantry.length}` : ""}
+              color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap",
+              display: "inline-flex", alignItems: "center", gap: 5 }}>
+            <Icon name="jar" size={19} stroke={2} />{pantry.length ? pantry.length : ""}
           </button>
           <Mascot type="panda" size={38} />
           {onExit && (
             <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
               style={{ width: 38, height: 38, borderRadius: "50%", background: "#fff", border: "none",
-                color: MATCHA_DP, fontSize: 17, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT }}>
-              ←
+                color: MATCHA_DP, fontSize: 17, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, display: "grid", placeItems: "center", padding: 0 }}>
+              <Icon name="back" size={20} stroke={2.2} />
             </button>
           )}
         </div>
@@ -2756,8 +2796,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           <aside className="kg-ich-desk-col" aria-label="Shop and cook panel">
             <div style={{ position: "sticky", top: 0, zIndex: 3, display: "flex", gap: 8,
               padding: "12px 16px 10px", background: G_BG, borderBottom: `1px solid ${G_LINE}` }}>
-              {[{ id: "shop", k: "買", label: "Shop", key: "S", badge: navBadge.shop },
-                { id: "cook", k: "火", label: "Cook", key: "K", badge: navBadge.cook }].map(t => {
+              {[{ id: "shop", icon: "basket", label: "Shop", key: "S", badge: navBadge.shop },
+                { id: "cook", icon: "pot", label: "Cook", key: "K", badge: navBadge.cook }].map(t => {
                 const on = deskSide === t.id;
                 return (
                   <button key={t.id} className="kg-ich-btn" onClick={() => setDeskSide(t.id)} aria-pressed={on}
@@ -2766,7 +2806,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       background: on ? SAKURA : CARD, color: on ? "#fff" : INK_SOFT,
                       fontSize: 12.5, fontWeight: 800, letterSpacing: "0.08em", whiteSpace: "nowrap",
                       boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
-                    {t.k} {t.label.toUpperCase()}{t.badge ? ` · ${t.badge}` : ""}
+                    <Icon name={t.icon} size={16} stroke={2} style={{ marginRight: 6 }} />{t.label.toUpperCase()}{t.badge ? ` · ${t.badge}` : ""}
                   </button>
                 );
               })}
@@ -2785,76 +2825,66 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       )}
 
       {/* ── mode nav — thumb-reachable, persisted (phone only: the desk shows
-             every job at once, so there is nothing to switch) ── */}
+             every job at once, so there is nothing to switch). Futari's shape: drawn
+             icon + label per job, and the one create action — add a recipe — as a
+             raised round button in the middle, always one thumb away. ── */}
       {!wide && (
-      <nav aria-label="Ichikawa modes" style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", gap: 8,
-        padding: "9px 12px", paddingBottom: "max(9px, env(safe-area-inset-bottom))",
+      <nav aria-label="Ichikawa modes" style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "flex-end", gap: 2,
+        padding: "6px 6px", paddingBottom: "max(6px, env(safe-area-inset-bottom))",
         background: CARD, borderTop: `1px solid ${LINE}`, boxShadow: "0 -6px 18px rgba(206,150,116,.14)" }}>
-        {MODES.map(m => {
+        {[...MODES.slice(0, 2), null, ...MODES.slice(2)].map(m => {
+          if (!m) return (
+            <div key="add" style={{ flex: "0 0 64px", display: "flex", justifyContent: "center" }}>
+              <button type="button" className="kg-ich-btn kg-ich-fab" aria-label="Add a recipe"
+                onClick={() => { setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true); }}
+                style={{ width: 56, height: 56, marginTop: -24, borderRadius: "50%", border: `4px solid ${CARD}`, padding: 0,
+                  background: `linear-gradient(150deg, ${SAKURA}, ${SAKURA_DP})`, color: "#fff",
+                  display: "grid", placeItems: "center", boxShadow: "0 8px 18px rgba(242,109,139,.42)" }}>
+                <Icon name="plus" size={28} stroke={2.4} style={{ verticalAlign: "middle" }} />
+              </button>
+            </div>
+          );
           const on = mode === m.id;
           const badge = navBadge[m.id];
           return (
             <button key={m.id} className="kg-ich-btn" onClick={() => setMode(m.id)} aria-pressed={on}
-              style={{ flex: 1, minWidth: 0, minHeight: 56, borderRadius: R_MD, border: "none",
-                background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT,
-                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3,
-                fontWeight: 800, boxShadow: on ? "0 8px 18px rgba(242,109,139,.32)" : "none" }}>
-              <span style={{ fontSize: 19, lineHeight: 1 }}>{m.k}</span>
-              <span style={{ fontSize: 10.5, letterSpacing: "0.12em", textTransform: "uppercase", whiteSpace: "nowrap",
-                display: "block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", textAlign: "center" }}>
-                {m.label}{wide && badge ? ` · ${badge}` : ""}
+              aria-current={on ? "page" : undefined}
+              style={{ flex: 1, minWidth: 0, minHeight: 58, borderRadius: R_MD, border: "none", background: "transparent",
+                color: on ? SAKURA_DP : INK_SOFT, padding: "4px 0",
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, fontWeight: 800 }}>
+              <span style={{ width: 52, height: 30, borderRadius: R_PILL, display: "grid", placeItems: "center",
+                background: on ? "#FFE3EA" : "transparent", transition: "background .15s ease" }}>
+                <Icon name={m.icon} size={23} stroke={on ? 2.1 : 1.8} style={{ verticalAlign: "middle" }} />
               </span>
-              {/* the phone puts the count on its own line so neither gets clipped */}
-              {!wide && (
-                <span style={{ fontSize: 9.5, letterSpacing: "0.04em", whiteSpace: "nowrap", opacity: badge ? 0.85 : 0,
-                  maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
-                  {badge || "·"}
-                </span>
-              )}
+              <span style={{ fontSize: 11, letterSpacing: "0.06em", whiteSpace: "nowrap",
+                display: "block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", textAlign: "center" }}>
+                {m.label}
+              </span>
+              {/* the count on its own line so neither gets clipped */}
+              <span style={{ fontSize: 9.5, fontWeight: 700, letterSpacing: "0.02em", whiteSpace: "nowrap", opacity: badge ? 0.85 : 0,
+                maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", lineHeight: 1.1 }}>
+                {badge || "·"}
+              </span>
             </button>
           );
         })}
       </nav>
       )}
 
-      {/* ── toast — absolute child of the root (works in both mounts) ── */}
-      {removeNote && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 90,
-          background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
-          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          {removeNote}
-        </div>
-      )}
-
-      {/* ── undo a library remove ── */}
-      {undoRemove && !removeNote && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 91,
-          display: "flex", alignItems: "center", gap: 10, background: "#FFF0E6", color: INK, fontSize: 14, fontWeight: 700,
-          borderRadius: R_MD, padding: "8px 10px 8px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          <span className="kg-ich-clamp1" style={{ flex: 1 }}>Removed "{undoRemove.title}"</span>
-          <button className="kg-ich-btn" onClick={handleUndoRemove}
-            style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff", fontSize: 13.5, fontWeight: 800,
-              minHeight: 38, padding: "6px 14px" }}>Undo</button>
-        </div>
-      )}
-
-      {/* ── plan-save warning toast (the local write already succeeded) ── */}
-      {planErr && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 150, zIndex: 90,
-          background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
-          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          {planErr}
-        </div>
-      )}
-
-      {/* ── add-from-URL success toast (matcha) ── */}
-      {addNote && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 90,
-          background: "#EAF7EE", color: MATCHA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
-          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          {addNote}
-        </div>
-      )}
+      {/* ── toasts — one shape (src/ui.jsx Toast), stacked when several are live:
+             failures red with an alert icon, confirmations matcha, the undo offer
+             dark with its action button. Absolute children of the root. ── */}
+      {[
+        removeNote && { k: "remove", tone: "error", body: removeNote },
+        undoRemove && !removeNote && { k: "undo", tone: "info", icon: "trash", body: <>Removed "{undoRemove.title}"</>,
+          action: { label: "Undo", icon: "undo", run: handleUndoRemove } },
+        addNote && { k: "note", tone: addTone, body: addNote },
+        planErr && { k: "plan", tone: "error", icon: "offline", body: planErr },
+        pantryErr && { k: "pantry", tone: "error", icon: "offline", body: pantryErr },
+        shoppingErr && { k: "shopping", tone: "error", icon: "offline", body: shoppingErr },
+      ].filter(Boolean).map((t, i) => (
+        <Toast key={t.k} tone={t.tone} icon={t.icon} action={t.action} stack={i} bottom={wide ? 24 : 100}>{t.body}</Toast>
+      ))}
 
       {/* ── add-a-recipe sheet — link or photo ── */}
       {addOpen && <AddRecipeSheet url={addUrl} setUrl={setAddUrl} busy={addBusy} err={addErr} dup={addDup}
@@ -2869,7 +2899,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         servingsDefault={servingsDefault} byId={byId} lastCooked={lastCooked.get(detailRecipe.id)}
         onPlace={(day, sv) => {
           updateWeek(w => setDay(w, day, { id: detailRecipe.id, servings: sv }), detailWk.key);
-          flash(`"${detailRecipe.title}" → ${DAY_ABBR[day]} 🍱`, 2200);
+          flash(`"${detailRecipe.title}" → ${DAY_ABBR[day]}`, 2200);
           setDetailCtx(c => c && { ...c, day });
           setPickDay(null);
         }}
@@ -2879,24 +2909,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         onToggleFavorite={() => toggleFavorite(detailRecipe)}
         onClose={() => setDetailCtx(null)}
         onSaveIngredients={handleSaveIngredients} onSaveRecipe={handleSaveRecipe} />}
-
-      {/* ── pantry-save warning toast (the local write already succeeded) ── */}
-      {pantryErr && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 90,
-          background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
-          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          {pantryErr}
-        </div>
-      )}
-
-      {/* ── shopping-list save warning toast ── */}
-      {shoppingErr && (
-        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 90,
-          background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
-          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
-          {shoppingErr}
-        </div>
-      )}
 
       {/* ── store floorplan sheet — shares the persisted ticks with SHOP ── */}
       {showRoute && <RouteSheet items={toBuy}
@@ -3107,12 +3119,11 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
         {/* sheet header — pastel food banner + drag handle */}
         <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${cz.a}, ${cz.b})` }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(91,71,80,.28)", margin: "0 auto 10px" }} />
-          <button className="kg-ich-btn" onClick={onClose} aria-label="close"
-            style={{ position: "absolute", top: 14, right: 14, width: 36, height: 36, borderRadius: "50%",
-              background: "rgba(255,255,255,.85)", border: "none", color: INK, fontSize: 16, lineHeight: 1,
-              fontWeight: 800, boxShadow: SHADOW_SOFT }}>✕</button>
+          <CloseButton onClick={onClose} style={{ boxShadow: SHADOW_SOFT }} />
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ fontSize: 38, filter: "drop-shadow(0 4px 8px rgba(150,110,80,.25))" }}>{cz.emoji}</span>
+            <span style={{ width: 54, height: 54, flexShrink: 0, borderRadius: "50%", display: "grid", placeItems: "center", background: "rgba(255,255,255,.75)", color: INK, boxShadow: "0 4px 10px rgba(150,110,80,.18)" }}>
+              <Icon name={cz.icon} size={30} stroke={1.8} style={{ verticalAlign: "middle" }} />
+            </span>
             <div style={{ minWidth: 0, paddingRight: 84 }}>
               <h2 style={{ fontFamily: F_DISPLAY, fontSize: 19, fontWeight: 800, color: INK, lineHeight: 1.25, margin: 0 }}>{r.title}</h2>
               {r.subtitle && <div className="kg-ich-clamp" style={{ fontSize: 13, color: "rgba(91,71,80,.8)", marginTop: 2, fontWeight: 600 }}>{r.subtitle}</div>}
@@ -3123,12 +3134,12 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           </div>
           <button className="kg-ich-btn" onClick={onToggleFavorite} aria-pressed={!!r.favorite}
             aria-label={r.favorite ? "Unstar this recipe" : "Star this recipe as a favourite"}
-            style={{ position: "absolute", top: 14, right: 58, width: 36, height: 36, borderRadius: "50%",
+            style={{ position: "absolute", top: 14, right: 60, width: 36, height: 36, borderRadius: "50%",
               background: r.favorite ? "#FFF3D1" : "rgba(255,255,255,.85)", border: "none", color: r.favorite ? "#E0A21B" : INK_SOFT,
-              fontSize: 18, lineHeight: 1, fontWeight: 800, boxShadow: SHADOW_SOFT, padding: 0 }}>{r.favorite ? "★" : "☆"}</button>
+              fontSize: 18, lineHeight: 1, fontWeight: 800, boxShadow: SHADOW_SOFT, padding: 0, display: "grid", placeItems: "center" }}><Icon name="star" size={19} stroke={1.9} fill={r.favorite ? "currentColor" : "none"} /></button>
           <div style={{ display: "flex", gap: 7, marginTop: 12, flexWrap: "wrap" }}>
             {r.cuisine && <span style={{ fontSize: 12.5, fontWeight: 800, color: SAKURA_DP, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>{r.cuisine}</span>}
-            <span style={{ fontSize: 12.5, fontWeight: 800, color: INK, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>👥 {viewServ} {viewServ === 1 ? "serving" : "servings"}</span>
+            <span style={{ fontSize: 12.5, fontWeight: 800, color: INK, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}><I n="users" gap="0.25em" />{viewServ} {viewServ === 1 ? "serving" : "servings"}</span>
             {(r.tags || []).map(t2 => (
               <span key={t2} style={{ fontSize: 12.5, fontWeight: 700, color: INK_SOFT, background: "rgba(255,255,255,.55)", borderRadius: R_PILL, padding: "3px 11px" }}>{t2}</span>
             ))}
@@ -3143,7 +3154,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           {/* ── COOKING MODE ── */}
           <div style={{ fontFamily: F_DISPLAY, fontSize: 15, fontWeight: 800, color: MATCHA_DP,
             display: "flex", alignItems: "center", gap: 8 }}>
-            🔥 Cooking mode <span style={{ fontFamily: F_ROUND, fontSize: 13, fontWeight: 600, color: INK_SOFT }}>: every phase, every minute</span>
+            <I n="flame" gap="0" />Cooking mode <span style={{ fontFamily: F_ROUND, fontSize: 13, fontWeight: 600, color: INK_SOFT }}>· every phase, every minute</span>
           </div>
 
           {/* total + split bar */}
@@ -3170,7 +3181,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           {t.tip && (
             <div style={{ background: "#FFF7E6", borderRadius: R_MD, padding: "12px 15px", fontSize: 13.5, color: INK,
               boxShadow: SHADOW_SOFT, lineHeight: 1.5 }}>
-              💡 <b style={{ color: SAKURA_DP }}>Parallel:</b> {t.tip}
+              <I n="bulb" /><b style={{ color: SAKURA_DP }}>Parallel:</b> {t.tip}
             </div>
           )}
 
@@ -3203,7 +3214,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           {/* ── INGREDIENTS (read-only) heading + edit toggle ── */}
           {!editing && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 2 }}>
-              <div style={{ fontFamily: F_DISPLAY, fontSize: 15, fontWeight: 800, color: MATCHA_DP }}>🧂 Ingredients</div>
+              <div style={{ fontFamily: F_DISPLAY, fontSize: 15, fontWeight: 800, color: MATCHA_DP }}><I n="list" />Ingredients</div>
               {/* the servings the amounts below are for — a day's own number from a day card */}
               {slot && src < 0 && feeds.length ? (
                 <span style={{ fontSize: 12, fontWeight: 800, color: "#C58A16", background: "#FFF5DE", borderRadius: R_PILL, padding: "4px 10px" }}>
@@ -3217,7 +3228,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                 style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, background: "#FFF0F3", border: "none",
                   borderRadius: R_PILL, color: SAKURA_DP, fontSize: 12.5, fontWeight: 800, padding: "6px 13px",
                   boxShadow: SHADOW_SOFT, cursor: "pointer" }}>
-                ✏️ Edit recipe
+                <I n="edit" />Edit recipe
               </button>
             </div>
           )}
@@ -3292,7 +3303,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                     style={{ display: "inline-flex", alignItems: "center", gap: 7, background: "transparent",
                       border: `2px dashed ${MATCHA}`, borderRadius: R_PILL, color: MATCHA_DP, fontSize: 13.5, fontWeight: 800,
                       padding: "8px 16px", cursor: "pointer" }}>
-                    ⏱ Recalculate from steps
+                    <I n="timer" />Recalculate from steps
                   </button>
                   {form.steps.filter(s => s.minutes === "").length > 0 && (
                     <div style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, marginTop: 6 }}>
@@ -3317,7 +3328,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
 
               {/* ingredients */}
               <div>
-                <div style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: MATCHA_DP, marginBottom: 4 }}>🧂 Ingredients</div>
+                <div style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: MATCHA_DP, marginBottom: 4 }}><I n="list" />Ingredients</div>
                 <div style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, marginBottom: 6, lineHeight: 1.5 }}>
                   Amounts for <b style={{ color: INK }}>{form.servings} {form.servings === 1 ? "serving" : "servings"}</b> — the same numbers the card showed.
                   The week list scales them to each day's servings.
@@ -3349,13 +3360,13 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                   style={{ marginTop: 9, alignSelf: "flex-start", display: "flex", alignItems: "center", gap: 7, background: "transparent",
                     border: `2px dashed ${MATCHA}`, borderRadius: R_PILL, color: MATCHA_DP, fontSize: 13.5, fontWeight: 800,
                     padding: "8px 16px", cursor: "pointer" }}>
-                  ＋ Add ingredient
+                  <I n="plus" />Add ingredient
                 </button>
               </div>
 
               {/* steps */}
               <div>
-                <div style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: MATCHA_DP, marginBottom: 4 }}>🔥 Steps</div>
+                <div style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: MATCHA_DP, marginBottom: 4 }}><I n="flame" />Steps</div>
                 <div style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, marginBottom: 9 }}>
                   Pink = hands busy (active), blue = waiting (passive). Minutes drive the timeline.
                 </div>
@@ -3377,7 +3388,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                             aria-label={`Step ${i + 1} is ${row.mode === "passive" ? "waiting" : "active"} — switch`}
                             style={{ border: "none", borderRadius: R_PILL, fontSize: 12, fontWeight: 800, padding: "7px 13px", cursor: "pointer",
                               background: row.mode === "passive" ? "#E4F3F5" : "#FFE3EA", color: row.mode === "passive" ? RAMUNE_DP : SAKURA_DP }}>
-                            {row.mode === "passive" ? "🕒 waiting" : "✋ active"}
+                            {row.mode === "passive" ? <><I n="clock" gap="0.25em" />waiting</> : <><I n="hand" gap="0.25em" />active</>}
                           </button>
                           <div style={{ marginLeft: "auto", display: "flex", gap: 5 }}>
                             <button className="kg-ich-btn" onClick={() => moveStep(i, -1)} disabled={i === 0}
@@ -3396,7 +3407,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                   style={{ marginTop: 9, alignSelf: "flex-start", display: "flex", alignItems: "center", gap: 7, background: "transparent",
                     border: `2px dashed ${MATCHA}`, borderRadius: R_PILL, color: MATCHA_DP, fontSize: 13.5, fontWeight: 800,
                     padding: "8px 16px", cursor: "pointer" }}>
-                  ＋ Add step
+                  <I n="plus" />Add step
                 </button>
               </div>
 
@@ -3454,7 +3465,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                     display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1,
                     fontSize: 11, fontWeight: 800, letterSpacing: "0.04em", opacity: todayIdx >= 0 && i < todayIdx && !here ? 0.55 : 1 }}>
                   <span>{DAY_ABBR[i]}</span>
-                  <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.8 }}>{here ? "✓" : other ? "•" : String(d.getDate()).padStart(2, "0")}</span>
+                  <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.8 }}>{here ? <Icon name="check" size={12} stroke={2.6} /> : other ? "•" : String(d.getDate()).padStart(2, "0")}</span>
                 </button>
               );
             })}
@@ -3463,7 +3474,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
             <button className="kg-ich-btn" onClick={() => onSlot(w => setDay(w, day + 1, { id: r.id, servings: slot.servings, leftover: true }))}
               style={{ background: "#E4F3F5", border: "none", borderRadius: R_PILL, color: RAMUNE_DP, fontSize: 13,
                 fontWeight: 800, minHeight: 40, padding: "8px 14px" }}>
-              ♻ Cook extra — {DAY_FULL[day + 1].toLowerCase()} eats the leftovers
+              <I n="reheat" />Cook extra — {DAY_FULL[day + 1].toLowerCase()} eats the leftovers
             </button>
           )}
           {slot && src >= 0 && (
@@ -3528,14 +3539,12 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
         {/* header — matcha banner */}
         <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${MATCHA}, ${RAMUNE})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
-          <button className="kg-ich-btn" onClick={onClose} aria-label="close"
-            style={{ position: "absolute", top: 14, right: 14, width: 36, height: 36, borderRadius: "50%",
-              background: "rgba(255,255,255,.85)", border: "none", color: INK, fontSize: 16, lineHeight: 1, fontWeight: 800 }}>✕</button>
+          <CloseButton onClick={onClose} />
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 30, filter: "drop-shadow(0 4px 8px rgba(60,110,80,.3))" }}>🍱</span>
+            <span style={{ width: 46, height: 46, flexShrink: 0, borderRadius: "50%", display: "grid", placeItems: "center", background: "rgba(255,255,255,.28)" }}><Icon name="book" size={26} stroke={2} style={{ verticalAlign: "middle" }} /></span>
             <div>
               <h2 style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, margin: 0, lineHeight: 1.2 }}>Add a recipe</h2>
-              <div style={{ fontSize: 12.5, opacity: .95, marginTop: 2, fontWeight: 600 }}>Paste a link — or photograph a recipe page 📷</div>
+              <div style={{ fontSize: 12.5, opacity: .95, marginTop: 2, fontWeight: 600 }}>Paste a link — or photograph a recipe page</div>
             </div>
           </div>
         </div>
@@ -3551,7 +3560,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
           {err && (
             <div role="alert" style={{ background: "#FFECEF", color: AZUKI, fontSize: 13, fontWeight: 700,
               borderRadius: R_MD, padding: "10px 13px", lineHeight: 1.5 }}>
-              {dup ? "🍱" : "😖"} {err}
+              <I n={dup ? "book" : "alert"} />{err}
               {/* the block is a warning, not a wall — two dishes can share a name */}
               {dup && (
                 <button type="button" className="kg-ich-btn" onClick={onForce} disabled={busy}
@@ -3592,7 +3601,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
         {/* ② the photo route — stored, not converted (Ichikawa does that later) */}
         <section aria-label="Photo of a recipe" style={{ padding: "12px 20px 22px", display: "flex", flexDirection: "column", gap: 12 }}>
           <h3 style={{ fontFamily: F_DISPLAY, fontSize: 15.5, fontWeight: 800, margin: 0, color: INK }}>
-            📷 Photo of a recipe
+            <I n="camera" />Photo of a recipe
           </h3>
 
           {/* pick/take — hidden input under the dashed pill (capture opens the camera) */}
@@ -3602,7 +3611,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
               color: file ? INK : SAKURA_DP, fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800,
               padding: "11px 16px", textAlign: "center", boxShadow: SHADOW_SOFT,
               cursor: photoBusy ? "not-allowed" : "pointer", opacity: photoBusy ? .6 : 1 }}>
-            <span aria-hidden="true" style={{ fontSize: 17, lineHeight: 1 }}>{file ? "🖼" : "📷"}</span>
+            <Icon name={file ? "image" : "camera"} size={19} stroke={2} />
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {file ? file.name : "Take or choose a photo"}
             </span>
@@ -3619,7 +3628,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
           {photoErr && (
             <div role="alert" style={{ background: "#FFECEF", color: AZUKI, fontSize: 13, fontWeight: 700,
               borderRadius: R_MD, padding: "10px 13px", lineHeight: 1.5 }}>
-              😖 {photoErr}
+              <I n="alert" />{photoErr}
             </div>
           )}
           {photoOk && (
@@ -3631,7 +3640,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
 
           <p style={{ fontSize: 12.5, color: G_MUTED, margin: 0, lineHeight: 1.6 }}>
             Saving only stores the photo. It waits in the queue on the recipes page, where
-            “Make a recipe ✨” reads it — pick both pages first if the dish runs over a spread 🍙
+            “Make a recipe” reads it — pick both pages first if the dish runs over a spread.
           </p>
 
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
@@ -3640,7 +3649,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
                 color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "11px 22px",
                 boxShadow: photoBusy || !file ? "none" : SHADOW_SOFT,
                 cursor: photoBusy || !file ? "not-allowed" : "pointer" }}>
-              {photoBusy ? "Saving…" : "Save photo 📷"}
+              {photoBusy ? "Saving…" : <><I n="camera" />Save photo</>}
             </button>
           </div>
         </section>
@@ -3669,7 +3678,7 @@ function _zoneRect(z, active, num, count) {
   let out = "<g>";
   if (active) out += `<rect x="${z.x - 3}" y="${z.y - 3}" width="${z.w + 6}" height="${z.h + 6}" rx="14" fill="${z.accent}" opacity="0.16"/>`;
   out += `<rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="12" fill="${active ? z.accent : "#FBF3E8"}" fill-opacity="${active ? 0.22 : 1}" stroke="${active ? z.accent : LINE}" stroke-width="${active ? 3 : 1.5}"/>`;
-  out += `<text x="${z.cx}" y="${ty}" text-anchor="middle" font-size="20">${z.emoji}</text>`;
+  out += iconMarkup(zoneIcon(z), z.cx - 11, ty - 18, 22, active ? INK : INK_SOFT, 1.9);
   lines.forEach((ln, i) => {
     out += `<text x="${z.cx}" y="${ty + 18 + i * 14}" text-anchor="middle" font-weight="700" font-size="${z.w < 130 ? 11 : 12.5}" fill="${active ? INK : INK_SOFT}">${_esc(ln)}</text>`;
   });
@@ -3681,7 +3690,7 @@ function _zoneRect(z, active, num, count) {
   return out + "</g>";
 }
 function _endpointBox(e, color) {
-  return `<g><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="12" fill="${color}" opacity="0.92"/><text x="${e.cx}" y="${e.cy + 6}" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">${e.emoji} ${_esc(e.label)}</text></g>`;
+  return `<g><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="12" fill="${color}" opacity="0.92"/><text x="${e.cx}" y="${e.cy + 6}" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">${_esc(e.label)}</text></g>`;
 }
 function buildFloorplanSVG(route) {
   const need = new Set(route.stops.map(s => s.zone.id));
@@ -3697,7 +3706,7 @@ function buildFloorplanSVG(route) {
   // non-shopping landmarks (picnic area, service desk…) — faint, orientation only
   for (const l of STORE.landmarks || []) {
     svg += `<g opacity="0.8"><rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="10" fill="none" stroke="${LINE}" stroke-width="1.5" stroke-dasharray="4 4"/>`
-      + `<text x="${l.x + l.w / 2}" y="${l.y + l.h / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${INK_SOFT}">${l.emoji} ${_esc(l.label)}</text></g>`;
+      + `<text x="${l.x + l.w / 2}" y="${l.y + l.h / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${INK_SOFT}">${_esc(l.label)}</text></g>`;
   }
   for (const z of STORE.zones) {
     if (z.id === "overig" && !need.has("overig")) continue;
@@ -3743,15 +3752,13 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
         <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
-          <button className="kg-ich-btn" onClick={onClose} aria-label="close"
-            style={{ position: "absolute", top: 14, right: 14, width: 36, height: 36, borderRadius: "50%",
-              background: "rgba(255,255,255,.85)", border: "none", color: INK, fontSize: 16, lineHeight: 1, fontWeight: 800 }}>✕</button>
+          <CloseButton onClick={onClose} />
           {/* keep clear of the round close button parked at top-right: at phone width the store
               name ran underneath it and the last letters were unreadable */}
-          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}>🗺️ Walking route · Jumbo Foodmarkt Gent</div>
+          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}><I n="map" />Walking route · Jumbo Foodmarkt Gent</div>
           <div style={{ fontSize: 13, opacity: .95, marginTop: 2 }}>
             {route.total} items · {route.stops.length} {route.stops.length === 1 ? "stop" : "stops"}
-            {overig ? ` · ${overig.items.length} unknown ❓` : ""}
+            {overig ? ` · ${overig.items.length} unknown` : ""}
           </div>
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14,
@@ -3764,7 +3771,7 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
                 <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15 }}>
                   <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: SAKURA, color: "#fff",
                     fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 2px 6px rgba(255,157,178,.5)" }}>{i + 1}</span>
-                  {s.zone.emoji} {s.zone.label}
+                  <I n={zoneIcon(s.zone)} />{s.zone.label}
                   <span style={{ marginLeft: "auto", fontSize: 12, color: INK_SOFT, fontWeight: 700 }}>{s.items.length}×</span>
                 </div>
                 <ul style={{ margin: "4px 0 0", padding: 0, listStyle: "none" }}>
@@ -3818,20 +3825,20 @@ function ShopAddForm({ onAdd }) {
     setNm(""); setQ(""); setU(""); setOpen(false);
   }
   const inputStyle = { minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
-    color: INK, fontFamily: F_ROUND, fontSize: 14.5, fontWeight: 700, padding: "8px 12px", minWidth: 0 };
+    color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px", minWidth: 0 }; // 16px: iOS zooms into smaller fields
 
   if (!open) {
     return (
       <button className="kg-ich-btn" onClick={() => setOpen(true)}
         style={{ width: "100%", background: "#fff", border: `2px dashed ${LINE}`, borderRadius: R_PILL,
           color: MATCHA_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
-        ＋ Add something the recipes don't cover
+        <I n="plus" />Add something the recipes don't cover
       </button>
     );
   }
   return (
     <form onSubmit={submit} style={{ background: CARD, borderRadius: R_LG, padding: 12, boxShadow: SHADOW_SOFT }}>
-      <SecTag onCard k="＋" label="Add by hand" />
+      <SecTag onCard k="plus" label="Add by hand" />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Item — coffee, toothpaste…"
           aria-label="Item" style={{ ...inputStyle, flex: "1 1 100%" }} />
@@ -3844,7 +3851,7 @@ function ShopAddForm({ onAdd }) {
         <button type="submit" disabled={!nm.trim()} className="kg-ich-btn"
           style={{ flex: 1, background: nm.trim() ? MATCHA_DP : "#DFD3C8", border: "none", borderRadius: R_PILL,
             color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
-          ＋ Add to the list
+          <I n="plus" />Add to the list
         </button>
         <button type="button" className="kg-ich-btn" onClick={() => { setOpen(false); setNm(""); setQ(""); setU(""); }}
           style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
@@ -3884,7 +3891,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   }
 
   const inputStyle = { minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
-    color: INK, fontFamily: F_ROUND, fontSize: 14.5, fontWeight: 700, padding: "8px 12px", minWidth: 0 };
+    color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px", minWidth: 0 }; // 16px: iOS zooms into smaller fields
   const total = (items || []).length;
 
   return (
@@ -3896,10 +3903,8 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
         <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${MATCHA}, ${MATCHA_DP})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
-          <button className="kg-ich-btn" onClick={onClose} aria-label="close"
-            style={{ position: "absolute", top: 14, right: 14, width: 36, height: 36, borderRadius: "50%",
-              background: "rgba(255,255,255,.85)", border: "none", color: INK, fontSize: 16, lineHeight: 1, fontWeight: 800 }}>✕</button>
-          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}>🫙 Put it away</div>
+          <CloseButton onClick={onClose} />
+          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}><I n="jar" />Put it away</div>
           <div style={{ fontSize: 13, opacity: .95, marginTop: 2 }}>Set the weight you actually bought — leave blank for "have some".</div>
         </div>
 
@@ -3911,7 +3916,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontSize: 14, fontWeight: 700, color: INK, lineHeight: 1.35, overflowWrap: "anywhere" }}>{it.name}</div>
                 {it.manual && <span style={{ display: "inline-block", marginTop: 3, fontSize: 9, fontWeight: 800, letterSpacing: "0.08em",
-                  color: MATCHA_DP, background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 6px" }}>＋ ADDED</span>}
+                  color: MATCHA_DP, background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 6px" }}>+ ADDED</span>}
               </div>
               <input value={vals[keyOf(it)] ?? ""} onChange={e => setVals(v => ({ ...v, [keyOf(it)]: e.target.value }))}
                 inputMode="decimal" placeholder="have some" aria-label={`amount of ${it.name}`}
@@ -3923,7 +3928,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
             style={{ width: "100%", background: `linear-gradient(150deg, ${MATCHA}, ${MATCHA_DP})`, border: "none",
               borderRadius: R_PILL, color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px",
               boxShadow: "0 8px 18px rgba(95,174,119,.34)" }}>
-            🫙 Put {total} away in the pantry
+            <I n="jar" />Put {total} away in the pantry
           </button>
         </div>
       </div>
@@ -3963,7 +3968,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
   };
 
   const inputStyle = { minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
-    color: INK, fontFamily: F_ROUND, fontSize: 14.5, fontWeight: 700, padding: "8px 12px", minWidth: 0 };
+    color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px", minWidth: 0 }; // 16px: iOS zooms into smaller fields
   const stepBtn = { width: 38, height: 38, flexShrink: 0, borderRadius: "50%", border: `2px solid ${LINE}`,
     background: "#fff", color: INK, fontSize: 17, fontWeight: 800, lineHeight: 1 };
 
@@ -3976,14 +3981,12 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
         <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${MATCHA}, ${MATCHA_DP})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
-          <button className="kg-ich-btn" onClick={onClose} aria-label="close"
-            style={{ position: "absolute", top: 14, right: 14, width: 36, height: 36, borderRadius: "50%",
-              background: "rgba(255,255,255,.85)", border: "none", color: INK, fontSize: 16, lineHeight: 1, fontWeight: 800 }}>✕</button>
+          <CloseButton onClick={onClose} />
           {/* padding-right keeps the title clear of the round close button at phone width */}
-          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}>🫙 Your pantry</div>
+          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}><I n="jar" />Your pantry</div>
           <div style={{ fontSize: 13, opacity: .95, marginTop: 2 }}>
             {items.length} {items.length === 1 ? "line" : "lines"} · {route.stops.length} {route.stops.length === 1 ? "group" : "groups"}
-            {stale.length ? ` · ${stale.length} past its shelf life ⏳` : ""}
+            {stale.length ? ` · ${stale.length} past its shelf life` : ""}
           </div>
         </div>
 
@@ -3995,8 +3998,8 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
               padding: "24px 8px", textAlign: "center", color: INK_SOFT }}>
               <Mascot type="matcha" size={68} />
               <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-                Nothing on the shelves yet. Tick your groceries in 買 SHOP, then tap "Put away in the pantry" — from
-                then on the week list only asks for what you are actually missing. 🐾
+                Nothing on the shelves yet. Tick your groceries in Shop, then tap "Put away in the pantry" — from
+                then on the week list only asks for what you are actually missing.
               </span>
             </div>
           )}
@@ -4006,7 +4009,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
               <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, marginBottom: 4 }}>
                 <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: MATCHA_DP, color: "#fff",
                   fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
-                {s.zone.emoji} {s.zone.label}
+                <I n={zoneIcon(s.zone)} />{s.zone.label}
                 <span style={{ marginLeft: "auto", fontSize: 12, color: INK_SOFT, fontWeight: 700 }}>{s.items.length}×</span>
               </div>
               {s.items.map((it, j) => {
@@ -4022,13 +4025,13 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
                         borderRadius: R_PILL, padding: "2px 7px",
                         color: age.stale ? "#B4552F" : age.soon ? "#C58A16" : INK_SOFT,
                         background: age.stale ? "#FFE7D9" : age.soon ? "#FFF5DE" : RICE2 }}>
-                        {age.stale ? "⏳ " : ""}{age.days === 0 ? "TODAY" : `${age.days}D`} · KEEPS {age.life}D
+                        {age.stale ? <I n="hourglass" gap="0.25em" /> : null}{age.days === 0 ? "TODAY" : `${age.days}D`} · KEEPS {age.life}D
                       </span>
                     </div>
                     {it.qty == null ? (
                       <button className="kg-ich-btn" onClick={() => onSet(key, step)} title="give it a measured amount"
                         style={{ ...stepBtn, width: "auto", padding: "0 12px", fontSize: 12, letterSpacing: "0.06em",
-                          color: MATCHA_DP, background: "#E8F6EC", borderColor: "#CDEBD6" }}>🫙 in stock</button>
+                          color: MATCHA_DP, background: "#E8F6EC", borderColor: "#CDEBD6" }}><I n="jar" gap="0.25em" />in stock</button>
                     ) : (
                       <>
                         <button className="kg-ich-btn" style={stepBtn} aria-label={`less ${it.name}`}
@@ -4042,7 +4045,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
                       </>
                     )}
                     <button className="kg-ich-btn" onClick={() => onRemove(key)} aria-label={`remove ${it.name}`}
-                      style={{ ...stepBtn, color: INK_SOFT, fontSize: 14 }}>✕</button>
+                      style={{ ...stepBtn, color: INK_SOFT, fontSize: 14, display: "grid", placeItems: "center" }}><Icon name="close" size={15} stroke={2.4} /></button>
                   </div>
                 );
               })}
@@ -4053,13 +4056,13 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
             <button className="kg-ich-btn" onClick={() => onRemoveMany(stale.map(it => stockKey(it.name, it.unit)))}
               style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: "#B4552F",
                 fontSize: 13.5, fontWeight: 800, minHeight: 46, padding: "10px 18px" }}>
-              ⏳ Throw out the {stale.length} past their shelf life
+              <I n="hourglass" />Throw out the {stale.length} past their shelf life
             </button>
           )}
 
           {/* add by hand — for what was in the cupboard before Ichikawa ever saw it */}
           <form onSubmit={submitAdd} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: 12, background: "#FFFCF8" }}>
-            <SecTag onCard k="＋" label="Add by hand" />
+            <SecTag onCard k="plus" label="Add by hand" />
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Ingredient"
                 aria-label="Ingredient" style={{ ...inputStyle, flex: "1 1 100%" }} />
@@ -4071,7 +4074,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
             <button type="submit" disabled={!nm.trim()} className="kg-ich-btn"
               style={{ width: "100%", marginTop: 10, background: nm.trim() ? MATCHA_DP : "#DFD3C8", border: "none",
                 borderRadius: R_PILL, color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
-              ＋ Put it on the shelf
+              <I n="plus" />Put it on the shelf
             </button>
             <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 2px 0", lineHeight: 1.55 }}>
               Leave the amount blank for what you never measure — oil, salt, spices. Those cover a recipe line whatever
