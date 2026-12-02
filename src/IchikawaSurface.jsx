@@ -99,6 +99,11 @@ const SAKURA    = "#FF9DB2";  // primary
 const SAKURA_DP = "#F26D8B";
 const MATCHA    = "#93CFA0";  // secondary
 const MATCHA_DP = "#5FAE77";
+// The accent is matcha since 02DEC26 (Steven: "too much pink"). Sakura/azuki stay for the mascots,
+// the meat tag, delete buttons and errors — a touch of pink, not the whole interface.
+const ACCENT      = "#74BE89";  // fills: buttons, active tabs, chips
+const ACCENT_DP   = "#3F8F5A";  // text + icons on cream
+const ACCENT_DEEP = "#4E9E68";  // gradient end
 const TAMAGO    = "#FFCE63";
 const RAMUNE    = "#8FD3DE";  // passive / cool
 const RAMUNE_DP = "#3F9AA6";
@@ -268,11 +273,11 @@ function SecTag({ k, label, right, onCard = false }) {
   const muted = onCard ? INK_SOFT : G_MUTED;
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 12, margin: "0 0 12px" }}>
-      <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: SAKURA_DP, whiteSpace: "nowrap",
+      <span style={{ fontSize: 12.5, fontWeight: 800, letterSpacing: "0.2em", textTransform: "uppercase", color: ACCENT_DP, whiteSpace: "nowrap",
         display: "inline-flex", alignItems: "center", gap: 7 }}>
         {k ? <Icon name={k} size={16} stroke={2} /> : null}{label}
       </span>
-      <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, ${BLUSH}, transparent)` }} />
+      <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, #CDEBD6, transparent)` }} />
       {right ? <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.12em", color: muted, whiteSpace: "nowrap" }}>{right}</span> : null}
     </div>
   );
@@ -509,7 +514,7 @@ function Mascot({ type, size = 68, bob = true, style }) {
 }
 
 // The scout's paw print — trail markers + the "aisle complete" stamp.
-function Paw({ size = 16, color = SAKURA_DP, style, className }) {
+function Paw({ size = 16, color = ACCENT_DP, style, className }) {
   return (
     <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" className={className} style={style}>
       <circle cx="5.6" cy="9.4" r="2.6" fill={color} />
@@ -527,7 +532,7 @@ function BentoMeter({ filled, total = MAX_DINNERS, cell = 20 }) {
       style={{ display: "flex", gap: 5, padding: 5, background: LACQUER, borderRadius: 10 }}>
       {Array.from({ length: total }, (_, i) => (
         <span key={i} style={{ width: cell, height: cell, borderRadius: 6,
-          background: i < filled ? SAKURA : "#5C4A52",
+          background: i < filled ? ACCENT : "#5C4A52",
           boxShadow: i < filled ? "inset 0 -3px 0 rgba(0,0,0,.12)" : "inset 0 2px 3px rgba(0,0,0,.28)",
           transition: "background .25s ease" }} />
       ))}
@@ -545,7 +550,7 @@ function roundQty(n) {
 // [− n +] — the one servings control (household default, a day, the editor).
 function Stepper({ value, min = 1, max = 99, onChange, label = "value", size = 34 }) {
   const btn = (dis) => ({ width: size, height: size, borderRadius: "50%", border: "none", padding: 0,
-    background: dis ? "#F3E6D6" : "#FFF0F3", color: dis ? "#C7A98F" : SAKURA_DP,
+    background: dis ? "#F3E6D6" : "#EEF8F0", color: dis ? "#C7A98F" : ACCENT_DP,
     fontSize: Math.round(size * 0.55), fontWeight: 800, lineHeight: 1, cursor: dis ? "not-allowed" : "pointer" });
   return (
     <div role="group" aria-label={label} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -677,14 +682,14 @@ function CookSteps({ steps, runKey }) {
             <button type="button" className="kg-ich-btn" onClick={() => toggleDone(i)} aria-pressed={done}
               aria-label={done ? `Step ${i + 1} done — tap to undo` : `Mark step ${i + 1} done`}
               style={{ flexShrink: 0, width: 30, height: 30, borderRadius: "50%", border: "none", padding: 0,
-                background: done ? MATCHA : s.mode === "passive" ? RAMUNE : SAKURA, color: "#fff",
+                background: done ? MATCHA : s.mode === "passive" ? RAMUNE : ACCENT, color: "#fff",
                 fontSize: 13.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>
               {done ? <Icon name="check" size={16} stroke={2.6} style={{ verticalAlign: "middle" }} /> : i + 1}
             </button>
             <div onClick={() => toggleDone(i)} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
               <div style={{ fontSize: 14.5, lineHeight: 1.6, color: INK, textDecoration: done ? "line-through" : "none" }}>{s.text}</div>
               <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.14em", marginTop: 3,
-                color: s.mode === "passive" ? RAMUNE_DP : SAKURA_DP }}>
+                color: s.mode === "passive" ? RAMUNE_DP : ACCENT_DP }}>
                 {s.mode === "passive" ? "WAITING" : "ACTIVE"}{min ? ` · ${min}′` : ""}
               </div>
             </div>
@@ -1643,15 +1648,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               background: CARD, border: "none", borderRadius: R_LG, padding: "12px 14px", boxShadow: SHADOW_SOFT }}>
             <CuisineBadge cuisine={heroRecipe.cuisine} size={46} />
             <span style={{ flex: 1, minWidth: 0 }}>
-              <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.24em", color: SAKURA_DP }}>
+              <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.24em", color: ACCENT_DP }}>
                 <I n={isToday ? "moon" : "next"} />{isToday ? "TONIGHT" : `NEXT UP · ${DAY_ABBR[hIdx]}`}{heroSrc >= 0 ? " · LEFTOVERS" : ""}
               </span>
               <span className="kg-ich-clamp1" style={{ display: "block", fontSize: 14.5, fontWeight: 800, color: INK, lineHeight: 1.35 }}>
                 {heroRecipe.title}
               </span>
             </span>
-            <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 800, color: "#fff", background: SAKURA,
-              borderRadius: R_PILL, padding: "8px 13px", whiteSpace: "nowrap", boxShadow: "0 6px 14px rgba(242,109,139,.3)" }}>
+            <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 800, color: "#fff", background: ACCENT,
+              borderRadius: R_PILL, padding: "8px 13px", whiteSpace: "nowrap", boxShadow: "0 6px 14px rgba(95,174,119,.3)" }}>
               <I n={heroSrc >= 0 ? "reheat" : "flame"} />{heroSrc >= 0 ? "Reheat" : `Cook · ${heroT.total}′`}
             </span>
           </button>
@@ -1671,7 +1676,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <button key={o} role="tab" aria-selected={on} className="kg-ich-btn"
               onClick={() => { setWeekOffset(o); setPickDay(null); }}
               style={{ flex: 1, border: "none", borderRadius: R_PILL, minHeight: 38, padding: "7px 10px",
-                background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT,
+                background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT,
                 fontSize: 13, fontWeight: 800 }}>
               {label} · {fmtD(wk.days[0])}{n ? ` · ${n}/${DAYS}` : ""}
             </button>
@@ -1702,8 +1707,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             aria-label="Surprise me — fill the empty days with recipes"
             style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left",
               marginBottom: 12, border: "none", borderRadius: R_LG, padding: "12px 15px",
-              background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff",
-              boxShadow: "0 8px 18px rgba(214,91,120,.34)", cursor: (!loaded || recipes.length === 0 || empties === 0) ? "not-allowed" : "pointer",
+              background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff",
+              boxShadow: "0 8px 18px rgba(78,158,104,.34)", cursor: (!loaded || recipes.length === 0 || empties === 0) ? "not-allowed" : "pointer",
               opacity: (!loaded || recipes.length === 0 || empties === 0) ? 0.55 : 1 }}>
             <span className="kg-ich-dice" aria-hidden="true" style={{ flexShrink: 0, display: "inline-flex" }}><Icon name="dice" size={30} stroke={1.9} /></span>
             <span style={{ flex: 1, minWidth: 0 }}>
@@ -1732,11 +1737,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <button key={i} role="listitem" className="kg-ich-btn" onClick={() => pickFor(i)}
                     aria-label={`${DAY_FULL[i]} — nothing planned, pick a dish`}
                     style={{ minHeight: 150, borderRadius: R_MD,
-                      border: `2px dashed ${pickDay === i || i === nextEmpty ? SAKURA : G_LINE}`,
-                      background: pickDay === i ? "#FFF0F3" : "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
-                      color: i === nextEmpty || pickDay === i ? SAKURA_DP : G_MUTED, textAlign: "left", opacity: isPast ? 0.6 : 1 }}>
+                      border: `2px dashed ${pickDay === i || i === nextEmpty ? ACCENT : G_LINE}`,
+                      background: pickDay === i ? "#EEF8F0" : "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
+                      color: i === nextEmpty || pickDay === i ? ACCENT_DP : G_MUTED, textAlign: "left", opacity: isPast ? 0.6 : 1 }}>
                     <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                      <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : undefined }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? ACCENT_DP : undefined }}>
                         {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
                       </span>
                       <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
@@ -1760,9 +1765,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     display: "flex", flexDirection: "column", gap: 7, cursor: "pointer",
                     /* past days fade by colour, not opacity: see-through cards turn grey on the dark ground */
                     filter: isPast && !cooked ? "saturate(.45) contrast(.9)" : undefined,
-                    boxShadow: weekOffset === 0 && i === hIdx ? `0 0 0 3px ${SAKURA}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
+                    boxShadow: weekOffset === 0 && i === hIdx ? `0 0 0 3px ${ACCENT}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 20, color: "#C7A98F" }}>
-                    <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : INK_SOFT }}>
+                    <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? ACCENT_DP : INK_SOFT }}>
                       {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}{cooked ? <Icon name="check" size="1.2em" stroke={2.6} style={{ marginLeft: 4, color: MATCHA_DP }} /> : null}
                     </span>
                     <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
@@ -1829,7 +1834,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             New dinners start at {servingsDefault} {servingsDefault === 1 ? "serving" : "servings"}. Guests one night? Tap that day and change just that one.
             {!allSame && plannedCount > 0 && (
               <button className="kg-ich-btn" onClick={() => updateWeek(w => w.map(s => (s ? { ...s, servings: servingsDefault } : s)))}
-                style={{ marginLeft: 6, background: "transparent", border: "none", padding: 0, color: SAKURA_DP,
+                style={{ marginLeft: 6, background: "transparent", border: "none", padding: 0, color: ACCENT_DP,
                   fontSize: 12, fontWeight: 800, textDecoration: "underline" }}>
                 Set every day to {servingsDefault}
               </button>
@@ -1913,10 +1918,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           <SecTag k="book" label="Library" right={loaded ? `${shown.length} RECIPES` : "LOADING…"} />
           {pickDay != null ? (
             /* picking for one day — the next ＋ lands there */
-            <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, background: "#FFF0F3",
-              border: `2px solid ${SAKURA}`, borderRadius: R_LG, padding: "10px 12px", margin: "0 0 12px" }}>
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, background: "#EEF8F0",
+              border: `2px solid ${ACCENT}`, borderRadius: R_LG, padding: "10px 12px", margin: "0 0 12px" }}>
               <Icon name="plan" size={22} stroke={2} />
-              <span style={{ flex: 1, fontSize: 13.5, fontWeight: 800, color: SAKURA_DP, lineHeight: 1.4 }}>
+              <span style={{ flex: 1, fontSize: 13.5, fontWeight: 800, color: ACCENT_DP, lineHeight: 1.4 }}>
                 Choosing for {DAY_FULL[pickDay].toLowerCase()} {fmtD(weekDays[pickDay])} — tap + on a dish
               </span>
               <button className="kg-ich-btn" onClick={() => setPickDay(null)}
@@ -1943,7 +1948,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               workbench. Ichikawa (a Claude Code session) converts them later. */}
           {photoInbox.length > 0 && (
             <div className="kg-ich-card" style={{ background: CARD, borderRadius: R_LG, padding: "12px 12px 10px",
-              marginBottom: 12, boxShadow: SHADOW_SOFT, border: `2px dashed ${BLUSH}` }}>
+              marginBottom: 12, boxShadow: SHADOW_SOFT, border: `2px dashed #BFE3C9` }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
                 <Icon name="camera" size={18} stroke={2} />
                 <span style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: INK }}>
@@ -1964,7 +1969,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       aria-label={`${picked ? "unpick" : "pick"} photo${p.note ? ` (${p.note})` : ""}`}
                       style={{ position: "relative", display: "block", width: 84, height: 84, padding: 0,
                         borderRadius: R_MD, overflow: "hidden", cursor: photoConvBusy ? "wait" : "pointer",
-                        background: `linear-gradient(150deg, ${RICE2}, ${BLUSH})`, boxShadow: SHADOW_SOFT,
+                        background: `linear-gradient(150deg, ${RICE2}, #CDEBD6)`, boxShadow: SHADOW_SOFT,
                         border: picked ? `3px solid ${MATCHA_DP}` : "3px solid transparent" }}>
                       <img src={`/api/recipes/photo/${encodeURIComponent(p.id)}/image`} alt={p.note || "photographed recipe"}
                         loading="lazy" onError={e => { e.currentTarget.style.display = "none"; }}
@@ -2058,10 +2063,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               const on = cat === c.key;
               return (
                 <button key={c.key} className="kg-ich-chip" onClick={() => setCat(c.key)} aria-pressed={on}
-                  style={{ background: on ? SAKURA : "#fff", border: "none", borderRadius: R_PILL,
+                  style={{ background: on ? ACCENT : "#fff", border: "none", borderRadius: R_PILL,
                     color: on ? "#fff" : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
                     whiteSpace: "nowrap", flexShrink: 0,
-                    boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
+                    boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
                   {c.icon ? <><I n={c.icon} />{c.label}</> : c.label}
                 </button>
               );
@@ -2092,10 +2097,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 const on = tag === t;
                 return (
                   <button key={t} className="kg-ich-chip" onClick={() => setTag(t)} aria-pressed={on}
-                    style={{ background: on ? SAKURA : "#fff", border: "none", borderRadius: R_PILL,
+                    style={{ background: on ? ACCENT : "#fff", border: "none", borderRadius: R_PILL,
                       color: on ? "#fff" : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
                       whiteSpace: "nowrap", flexShrink: 0,
-                      boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
+                      boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
                     {/* tag values are recipe data — only the "all" chip is chrome */}
                     {t === "all" ? "All" : t}
                   </button>
@@ -2145,7 +2150,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 <article key={r.id} className="kg-ich-card"
                   style={{ display: "flex", alignItems: "center", gap: 12, background: CARD, borderRadius: R_LG,
                     padding: "10px 12px", minHeight: 78,
-                    boxShadow: inPlan ? `0 0 0 3px ${SAKURA}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
+                    boxShadow: inPlan ? `0 0 0 3px ${ACCENT}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
                   {/* thumb — real photo falls back to the pastel emoji tile */}
                   <div onClick={() => openRecipe(r.id)} style={{ position: "relative", width: 58, height: 58, flexShrink: 0,
                     borderRadius: R_MD, overflow: "hidden", cursor: "pointer",
@@ -2168,7 +2173,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[c].bar, flexShrink: 0 }} />
                       {CAT_META[c].label}{time ? ` · ${time}′` : ""}
                       {inPlan && (
-                        <span style={{ color: "#fff", background: SAKURA, borderRadius: R_PILL, padding: "1px 7px", letterSpacing: "0.08em" }}>
+                        <span style={{ color: "#fff", background: ACCENT, borderRadius: R_PILL, padding: "1px 7px", letterSpacing: "0.08em" }}>
                           {onDays.map(i => DAY_ABBR[i]).join("·")}
                         </span>
                       )}
@@ -2190,8 +2195,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       <button className="kg-ich-btn" onClick={() => addToPlan(r.id)} disabled={full}
                         title={full ? "The week is full" : `On ${target}`} aria-label={`Put "${r.title}" on ${target || "the week"}`}
                         style={{ minWidth: 44, height: 44, borderRadius: R_PILL, padding: "0 10px",
-                          border: "none", background: pickDay != null ? SAKURA : "#fff",
-                          color: full ? "#D8C4B0" : pickDay != null ? "#fff" : SAKURA_DP, fontSize: pickDay != null ? 12.5 : 22, lineHeight: 1, fontWeight: 800,
+                          border: "none", background: pickDay != null ? ACCENT : "#fff",
+                          color: full ? "#D8C4B0" : pickDay != null ? "#fff" : ACCENT_DP, fontSize: pickDay != null ? 12.5 : 22, lineHeight: 1, fontWeight: 800,
                           boxShadow: SHADOW_SOFT, cursor: full ? "not-allowed" : "pointer", opacity: full ? 0.6 : 1, whiteSpace: "nowrap" }}>
                         {pickDay != null ? <><I n="plus" gap="0.2em" />{target}</> : <Icon name="plus" size={22} stroke={2.4} style={{ verticalAlign: "middle" }} />}
                       </button>
@@ -2265,7 +2270,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   Your list is still empty. Fill the week menu — or add something by hand above — and the scout will sort your groceries aisle by aisle.
                 </span>
                 <button className="kg-ich-btn" onClick={goPlanLibrary}
-                  style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
+                  style={{ background: ACCENT, border: "none", borderRadius: R_PILL, color: "#fff",
                     fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
                   <I n="plan" />To your week plan
                 </button>
@@ -2290,7 +2295,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   const done = s.items.every(it => aisleChecked.has(keyOf(it)));
                   return (
                     <span key={s.zone.id} role="listitem" style={{ display: "inline-flex", alignItems: "center", gap: 7, flexShrink: 0 }}>
-                      <Paw size={12} color={done ? SAKURA_DP : "#E4CDB6"} />
+                      <Paw size={12} color={done ? ACCENT_DP : "#E4CDB6"} />
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 800,
                         letterSpacing: "0.05em", whiteSpace: "nowrap", borderRadius: R_PILL, padding: "6px 11px",
                         color: done ? "#fff" : INK, background: done ? MATCHA_DP : RICE,
@@ -2304,10 +2309,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     </span>
                   );
                 })}
-                <Paw size={12} color={allDone ? SAKURA_DP : "#E4CDB6"} style={{ flexShrink: 0 }} />
+                <Paw size={12} color={allDone ? ACCENT_DP : "#E4CDB6"} style={{ flexShrink: 0 }} />
                 <span role="listitem" style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6,
                   fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", whiteSpace: "nowrap",
-                  color: allDone ? "#fff" : INK_SOFT, background: allDone ? SAKURA : "transparent",
+                  color: allDone ? "#fff" : INK_SOFT, background: allDone ? ACCENT : "transparent",
                   border: allDone ? "2px solid transparent" : `2px dashed ${LINE}`,
                   borderRadius: R_PILL, padding: "6px 11px" }}>
                   <I n="cart" />CHECKOUT{allDone ? <Icon name="party" size="1.15em" stroke={2} style={{ marginLeft: "0.35em" }} /> : null}
@@ -2317,9 +2322,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 Sorted by walking direction: fresh first, frozen last. One lap, no backtracking.
               </p>
               <button className="kg-ich-btn" onClick={() => setShowRoute(true)}
-                style={{ width: "100%", marginTop: 6, background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`,
+                style={{ width: "100%", marginTop: 6, background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`,
                   color: "#fff", border: "none", borderRadius: R_PILL, fontSize: 14.5, fontWeight: 800,
-                  minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(214,91,120,.34)" }}>
+                  minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(78,158,104,.34)" }}>
                 <I n="map" />View floorplan · Jumbo Gent
               </button>
             </section>
@@ -2337,7 +2342,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       </span>
                       <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, ${LINE}, transparent)` }} />
                       {done
-                        ? <Paw size={15} color={SAKURA_DP} className="kg-ich-stamp" />
+                        ? <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
                         : <span style={{ fontSize: 11.5, fontWeight: 800, color: "#C7A98F", fontVariantNumeric: "tabular-nums" }}>{s.items.length}×</span>}
                     </div>
                     {s.items.map((it, j) => {
@@ -2372,7 +2377,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                             </span>
                           )}
                           {it.qty ? (
-                            <span style={{ fontSize: 13.5, fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ fontSize: 13.5, fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                               {fmtAmount(it.qty, it.unit)}
                             </span>
                           ) : null}
@@ -2428,7 +2433,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <div style={{ fontFamily: F_DISPLAY, fontSize: 16, fontWeight: 800, color: MATCHA_DP }}><I n="party" />Round complete!</div>
                   <div style={{ fontSize: 13, color: INK_SOFT, lineHeight: 1.55 }}>Everything's in — the scout stamps your card and walks you to the checkout.</div>
                 </div>
-                <Paw size={26} color={SAKURA_DP} className="kg-ich-stamp" style={{ marginLeft: "auto", flexShrink: 0 }} />
+                <Paw size={26} color={ACCENT_DP} className="kg-ich-stamp" style={{ marginLeft: "auto", flexShrink: 0 }} />
               </div>
             )}
           </>
@@ -2462,7 +2467,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <button className="kg-ich-btn" onClick={() => toggleForced(keyOf(it))}
                     aria-label={`Put ${it.name} back on the list`}
                     style={{ flexShrink: 0, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
-                      color: SAKURA_DP, fontSize: 11.5, fontWeight: 800, minHeight: 34, padding: "4px 10px", whiteSpace: "nowrap" }}>
+                      color: ACCENT_DP, fontSize: 11.5, fontWeight: 800, minHeight: 34, padding: "4px 10px", whiteSpace: "nowrap" }}>
                     Need it
                   </button>
                 </div>
@@ -2496,7 +2501,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               Nothing planned this week yet. Put a dish on a day and the recipe will be waiting for you here.
             </span>
             <button className="kg-ich-btn" onClick={() => { setWeekOffset(0); setMode("plan"); }}
-              style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
+              style={{ background: ACCENT, border: "none", borderRadius: R_PILL, color: "#fff",
                 fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
               <I n="plan" />To your week plan
             </button>
@@ -2517,9 +2522,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             const done = !!planDoc.cooked[`${thisWk.key}:${i}:${s.id}`];
             return (
               <button key={i} role="tab" aria-selected={on} className="kg-ich-chip" onClick={() => setCookDay(i)}
-                style={{ background: on ? SAKURA : "#fff", border: "none", borderRadius: R_PILL, flexShrink: 0,
-                  color: on ? "#fff" : i === thisWk.todayIdx ? SAKURA_DP : INK_SOFT, fontSize: 12.5, fontWeight: 800,
-                  padding: "8px 13px", whiteSpace: "nowrap", boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
+                style={{ background: on ? ACCENT : "#fff", border: "none", borderRadius: R_PILL, flexShrink: 0,
+                  color: on ? "#fff" : i === thisWk.todayIdx ? ACCENT_DP : INK_SOFT, fontSize: 12.5, fontWeight: 800,
+                  padding: "8px 13px", whiteSpace: "nowrap", boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
                 {DAY_ABBR[i]}{i === thisWk.todayIdx ? " · today" : ""}{left ? <Icon name="reheat" size="1.05em" stroke={2.2} style={{ marginLeft: 4 }} /> : null}{done ? <Icon name="check" size="1.1em" stroke={2.6} style={{ marginLeft: 4 }} /> : null}
               </button>
             );
@@ -2529,10 +2534,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {/* the dish — facts + act/wait split */}
         <section style={{ position: "relative", background: CARD, borderRadius: R_LG, padding: "18px 18px 20px",
           boxShadow: SHADOW_SOFT, overflow: "hidden" }}>
-          <span aria-hidden="true" style={{ position: "absolute", right: 6, top: 4, opacity: 0.12, pointerEvents: "none", color: SAKURA_DP }}>
+          <span aria-hidden="true" style={{ position: "absolute", right: 6, top: 4, opacity: 0.12, pointerEvents: "none", color: ACCENT_DP }}>
             <Icon name={cuisineOf(heroRecipe.cuisine).icon} size={86} stroke={1.4} />
           </span>
-          <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.26em", textTransform: "uppercase", color: SAKURA_DP, marginBottom: 8 }}>
+          <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.26em", textTransform: "uppercase", color: ACCENT_DP, marginBottom: 8 }}>
             <I n="moon" />{isToday ? "What's for dinner tonight" : "Planned"} · {DAY_FULL[hIdx]} {fmtD(thisDays[hIdx])}
           </div>
           <h2 className="kg-ich-title" onClick={() => setDetailCtx({ id: heroRecipe.id, day: hIdx, weekKey: thisWk.key })}
@@ -2565,12 +2570,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           {/* active vs waiting split bar */}
           <div role="img" aria-label={`${heroT.active} minutes active, ${heroT.passive} minutes waiting`}
             style={{ display: "flex", gap: 3, height: 12, borderRadius: R_PILL, overflow: "hidden" }}>
-            <span style={{ flex: heroT.active || 1, background: SAKURA }} />
+            <span style={{ flex: heroT.active || 1, background: ACCENT }} />
             {heroT.passive > 0 && <span style={{ flex: heroT.passive, background: RAMUNE }} />}
           </div>
           <div style={{ display: "flex", gap: 16, marginTop: 8, fontSize: 11.5, fontWeight: 800, letterSpacing: "0.1em" }}>
-            <span style={{ color: SAKURA_DP }}>
-              <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, background: SAKURA, marginRight: 6, verticalAlign: "-1px" }} />
+            <span style={{ color: ACCENT_DP }}>
+              <span style={{ display: "inline-block", width: 9, height: 9, borderRadius: 3, background: ACCENT, marginRight: 6, verticalAlign: "-1px" }} />
               ACTIVE {heroT.active}′
             </span>
             <span style={{ color: RAMUNE_DP }}>
@@ -2585,7 +2590,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           )}
           <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap", alignItems: "center" }}>
             <button className="kg-ich-btn" onClick={() => setDetailCtx({ id: heroRecipe.id, day: hIdx, weekKey: thisWk.key })}
-              style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
+              style={{ background: ACCENT, border: "none", borderRadius: R_PILL, color: "#fff",
                 fontSize: 14, fontWeight: 800, minHeight: 44, padding: "10px 18px", boxShadow: SHADOW_SOFT }}>
               ▸ Recipe card
             </button>
@@ -2605,7 +2610,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               {pantryBy.has(stockKey(ing.name, ing.unit)) && (
                 <span title="in your pantry" style={{ flexShrink: 0, display: "inline-flex", color: MATCHA_DP }}><Icon name="jar" size={15} stroke={2} /></span>
               )}
-              <span style={{ fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+              <span style={{ fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                 {ingAmount(ing, scale)}
               </span>
             </div>
@@ -2696,7 +2701,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         .kg-ich-day{transition:box-shadow .15s ease, transform .15s ease;}
         .kg-ich-dice{display:inline-block;transition:transform .2s ease;}
         .kg-ich-title{cursor:pointer;transition:color .15s ease;}
-        .kg-ich-title:hover{color:${SAKURA_DP};}
+        .kg-ich-title:hover{color:${ACCENT_DP};}
         .kg-ich-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
         .kg-ich-clamp1{display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;}
         .kg-ich-search-input{width:100%;box-sizing:border-box;background:#fff;
@@ -2748,7 +2753,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           .kg-ich-btn:hover{filter:brightness(1.05);}
           .kg-ich-btn:hover .kg-ich-dice{transform:rotate(-18deg) scale(1.12);}
           .kg-ich-chip:hover{transform:translateY(-1px);}
-          .kg-ich-gitem:not(.kg-ich-gitem--on):hover .kg-ich-gnm{color:${SAKURA_DP};}
+          .kg-ich-gitem:not(.kg-ich-gitem--on):hover .kg-ich-gnm{color:${ACCENT_DP};}
         }
         @media(prefers-reduced-motion:reduce){.kg-ich-bob,.kg-ich-stamp{animation:none;}
           .kg-ich-card,.kg-ich-btn,.kg-ich-chip,.kg-ich-day{transition:none;}}
@@ -2827,9 +2832,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <button key={t.id} className="kg-ich-btn" onClick={() => setDeskSide(t.id)} aria-pressed={on}
                     title={`${t.label} — key ${t.key}`}
                     style={{ flex: 1, minHeight: 42, borderRadius: R_PILL, border: "none",
-                      background: on ? SAKURA : CARD, color: on ? "#fff" : INK_SOFT,
+                      background: on ? ACCENT : CARD, color: on ? "#fff" : INK_SOFT,
                       fontSize: 12.5, fontWeight: 800, letterSpacing: "0.08em", whiteSpace: "nowrap",
-                      boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
+                      boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
                     <Icon name={t.icon} size={16} stroke={2} style={{ marginRight: 6 }} />{t.label.toUpperCase()}{t.badge ? ` · ${t.badge}` : ""}
                   </button>
                 );
@@ -2862,8 +2867,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               <button type="button" className="kg-ich-btn kg-ich-fab" aria-label="Start a week plan"
                 onClick={() => setWeekStartOpen(true)}
                 style={{ width: 56, height: 56, marginTop: -24, borderRadius: "50%", border: `4px solid ${CARD}`, padding: 0,
-                  background: `linear-gradient(150deg, ${SAKURA}, ${SAKURA_DP})`, color: "#fff",
-                  display: "grid", placeItems: "center", boxShadow: "0 8px 18px rgba(242,109,139,.42)" }}>
+                  background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff",
+                  display: "grid", placeItems: "center", boxShadow: "0 8px 18px rgba(95,174,119,.42)" }}>
                 <Icon name="plus" size={28} stroke={2.4} style={{ verticalAlign: "middle" }} />
               </button>
             </div>
@@ -2874,10 +2879,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <button key={m.id} className="kg-ich-btn" onClick={() => setMode(m.id)} aria-pressed={on}
               aria-current={on ? "page" : undefined}
               style={{ flex: 1, minWidth: 0, minHeight: 58, borderRadius: R_MD, border: "none", background: "transparent",
-                color: on ? SAKURA_DP : INK_SOFT, padding: "4px 0",
+                color: on ? ACCENT_DP : INK_SOFT, padding: "4px 0",
                 display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, fontWeight: 800 }}>
               <span style={{ width: 52, height: 30, borderRadius: R_PILL, display: "grid", placeItems: "center",
-                background: on ? "#FFE3EA" : "transparent", transition: "background .15s ease" }}>
+                background: on ? "#DFF2E4" : "transparent", transition: "background .15s ease" }}>
                 <Icon name={m.icon} size={23} stroke={on ? 2.1 : 1.8} style={{ verticalAlign: "middle" }} />
               </span>
               <span style={{ fontSize: 11, letterSpacing: "0.06em", whiteSpace: "nowrap",
@@ -3171,7 +3176,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
               background: r.favorite ? "#FFF3D1" : "rgba(255,255,255,.85)", border: "none", color: r.favorite ? "#E0A21B" : INK_SOFT,
               fontSize: 18, lineHeight: 1, fontWeight: 800, boxShadow: SHADOW_SOFT, padding: 0, display: "grid", placeItems: "center" }}><Icon name="star" size={19} stroke={1.9} fill={r.favorite ? "currentColor" : "none"} /></button>
           <div style={{ display: "flex", gap: 7, marginTop: 12, flexWrap: "wrap" }}>
-            {r.cuisine && <span style={{ fontSize: 12.5, fontWeight: 800, color: SAKURA_DP, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>{r.cuisine}</span>}
+            {r.cuisine && <span style={{ fontSize: 12.5, fontWeight: 800, color: ACCENT_DP, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>{r.cuisine}</span>}
             <span style={{ fontSize: 12.5, fontWeight: 800, color: INK, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}><I n="users" gap="0.25em" />{viewServ} {viewServ === 1 ? "serving" : "servings"}</span>
             {(r.tags || []).map(t2 => (
               <span key={t2} style={{ fontSize: 12.5, fontWeight: 700, color: INK_SOFT, background: "rgba(255,255,255,.55)", borderRadius: R_PILL, padding: "3px 11px" }}>{t2}</span>
@@ -3194,14 +3199,14 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           <div style={{ display: "flex", justifyContent: "space-between", gap: 16, alignItems: "center", flexWrap: "wrap" }}>
             <div>
               <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: "0.14em", textTransform: "uppercase", color: INK_SOFT }}>Total time</div>
-              <div style={{ fontFamily: F_DISPLAY, fontSize: 34, fontWeight: 800, color: SAKURA_DP, lineHeight: 1 }}>
+              <div style={{ fontFamily: F_DISPLAY, fontSize: 34, fontWeight: 800, color: ACCENT_DP, lineHeight: 1 }}>
                 {t.total}<span style={{ fontFamily: F_ROUND, fontSize: 13, fontWeight: 600, color: INK_SOFT }}> min</span>
               </div>
             </div>
             <div role="img" aria-label={`${t.active} minutes active, ${t.passive} minutes waiting`}
               style={{ display: "flex", gap: 4, flex: 1, minWidth: 200, height: 40, borderRadius: R_PILL,
                 overflow: "hidden", boxShadow: SHADOW_SOFT }}>
-              <div style={{ flex: activeFlex, background: SAKURA, display: "flex", alignItems: "center", justifyContent: "center",
+              <div style={{ flex: activeFlex, background: ACCENT, display: "flex", alignItems: "center", justifyContent: "center",
                 color: "#fff", fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap" }}>{t.active}′ active</div>
               {passiveFlex > 0 && (
                 <div style={{ flex: passiveFlex, background: RAMUNE, display: "flex", alignItems: "center", justifyContent: "center",
@@ -3214,7 +3219,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           {t.tip && (
             <div style={{ background: "#FFF7E6", borderRadius: R_MD, padding: "12px 15px", fontSize: 13.5, color: INK,
               boxShadow: SHADOW_SOFT, lineHeight: 1.5 }}>
-              <I n="bulb" /><b style={{ color: SAKURA_DP }}>Parallel:</b> {t.tip}
+              <I n="bulb" /><b style={{ color: ACCENT_DP }}>Parallel:</b> {t.tip}
             </div>
           )}
 
@@ -3231,7 +3236,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                   {s.minutes != null && (
                     <span style={{ flex: "0 0 auto", fontSize: 13, fontWeight: 800, padding: "5px 11px", borderRadius: R_PILL,
                       whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums",
-                      background: passive ? "#E4F3F5" : "#FFE3EA", color: passive ? RAMUNE_DP : SAKURA_DP }}>
+                      background: passive ? "#E4F3F5" : "#DFF2E4", color: passive ? RAMUNE_DP : ACCENT_DP }}>
                       {s.minutes}′{passive ? " waiting" : ""}
                     </span>
                   )}
@@ -3258,8 +3263,8 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                   onChange={n => (slot ? onSlot(w => setDay(w, day, { ...slot, servings: n })) : setLibServ(n))} />
               )}
               <button className="kg-ich-btn" onClick={startEdit} aria-label="Edit recipe"
-                style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, background: "#FFF0F3", border: "none",
-                  borderRadius: R_PILL, color: SAKURA_DP, fontSize: 12.5, fontWeight: 800, padding: "6px 13px",
+                style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, background: "#EEF8F0", border: "none",
+                  borderRadius: R_PILL, color: ACCENT_DP, fontSize: 12.5, fontWeight: 800, padding: "6px 13px",
                   boxShadow: SHADOW_SOFT, cursor: "pointer" }}>
                 <I n="edit" />Edit recipe
               </button>
@@ -3271,14 +3276,14 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
             <div>
               {(r.ingredients || []).length === 0 && (
                 <div style={{ fontSize: 13.5, color: INK_SOFT, padding: "8px 0" }}>
-                  No ingredients yet — tap <b style={{ color: SAKURA_DP }}>Edit recipe</b> to add them.
+                  No ingredients yet — tap <b style={{ color: ACCENT_DP }}>Edit recipe</b> to add them.
                 </div>
               )}
               {(r.ingredients || []).map((ing, i) => (
                 <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 14, color: INK,
                   minHeight: 40, padding: "4px 0", borderBottom: `1px solid ${LINE}` }}>
                   <span style={{ fontWeight: 600 }}>{displayName(ing.name)}</span>
-                  <span style={{ fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                  <span style={{ fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                     {ingAmount(ing, scale)}
                   </span>
                 </div>
@@ -3379,7 +3384,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                         aria-label={`Name of ingredient ${i + 1}`} style={{ ...fInput, flex: 1, minWidth: 0 }} />
                       <input value={row.qty} onChange={e => setIng(i, "qty", e.target.value)} placeholder="0" inputMode="decimal"
                         aria-label={`Quantity ${i + 1}`}
-                        style={{ ...fInput, width: 58, flexShrink: 0, fontWeight: 800, color: SAKURA_DP, textAlign: "right", padding: "9px 8px", fontVariantNumeric: "tabular-nums" }} />
+                        style={{ ...fInput, width: 58, flexShrink: 0, fontWeight: 800, color: ACCENT_DP, textAlign: "right", padding: "9px 8px", fontVariantNumeric: "tabular-nums" }} />
                       <input value={row.unit} onChange={e => setIng(i, "unit", e.target.value)} placeholder="g"
                         aria-label={`Unit ${i + 1}`}
                         style={{ ...fInput, width: 62, flexShrink: 0, fontWeight: 700, padding: "9px 8px" }} />
@@ -3420,7 +3425,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                           <button className="kg-ich-btn" onClick={() => toggleStepMode(i)}
                             aria-label={`Step ${i + 1} is ${row.mode === "passive" ? "waiting" : "active"} — switch`}
                             style={{ border: "none", borderRadius: R_PILL, fontSize: 12, fontWeight: 800, padding: "7px 13px", cursor: "pointer",
-                              background: row.mode === "passive" ? "#E4F3F5" : "#FFE3EA", color: row.mode === "passive" ? RAMUNE_DP : SAKURA_DP }}>
+                              background: row.mode === "passive" ? "#E4F3F5" : "#DFF2E4", color: row.mode === "passive" ? RAMUNE_DP : ACCENT_DP }}>
                             {row.mode === "passive" ? <><I n="clock" gap="0.25em" />waiting</> : <><I n="hand" gap="0.25em" />active</>}
                           </button>
                           <div style={{ marginLeft: "auto", display: "flex", gap: 5 }}>
@@ -3493,8 +3498,8 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
                   aria-label={`${slot ? "Move to" : "Put on"} ${DAY_FULL[i].toLowerCase()}${other ? ` (now: ${otherTitle})` : ""}`}
                   onClick={() => { if (here) return; slot ? onMove(day, i) : onPlace(i, libServ); }}
                   style={{ flex: 1, minWidth: 0, minHeight: 46, borderRadius: R_SM, padding: "4px 0",
-                    border: here ? "none" : `2px ${other ? "solid" : "dashed"} ${other ? LINE : BLUSH}`,
-                    background: here ? SAKURA : other ? "#FBF3E8" : "#fff", color: here ? "#fff" : other ? INK_SOFT : SAKURA_DP,
+                    border: here ? "none" : `2px ${other ? "solid" : "dashed"} ${other ? LINE : "#BFE3C9"}`,
+                    background: here ? ACCENT : other ? "#FBF3E8" : "#fff", color: here ? "#fff" : other ? INK_SOFT : ACCENT_DP,
                     display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1,
                     fontSize: 11, fontWeight: 800, letterSpacing: "0.04em", opacity: todayIdx >= 0 && i < todayIdx && !here ? 0.55 : 1 }}>
                   <span>{DAY_ABBR[i]}</span>
@@ -3551,7 +3556,7 @@ function WeekStartSheet({ weeks, initial, hasRecipes, onStart, onClose }) {
         style={{ width: "100%", maxWidth: 520, maxHeight: "92%", background: CARD,
           borderRadius: `${R_LG}px ${R_LG}px 0 0`, overflow: "hidden", display: "flex", flexDirection: "column",
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
-        <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff" }}>
+        <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
           <CloseButton onClick={onClose} />
           <div style={{ display: "flex", alignItems: "center", gap: 12, paddingRight: 48 }}>
@@ -3571,7 +3576,7 @@ function WeekStartSheet({ weeks, initial, hasRecipes, onStart, onClose }) {
               return (
                 <button key={w.offset} role="tab" aria-selected={on} className="kg-ich-btn" onClick={() => setOffset(w.offset)}
                   style={{ flex: 1, border: "none", borderRadius: R_PILL, minHeight: 48, padding: "6px 8px",
-                    background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT, fontWeight: 800, lineHeight: 1.2 }}>
+                    background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT, fontWeight: 800, lineHeight: 1.2 }}>
                   <span style={{ display: "block", fontSize: 14 }}>{w.label}</span>
                   <span style={{ display: "block", fontSize: 11, opacity: .9 }}>from {w.from} · {w.planned}/7 planned</span>
                 </button>
@@ -3584,15 +3589,15 @@ function WeekStartSheet({ weeks, initial, hasRecipes, onStart, onClose }) {
                 {wk.label} is already planned. Open it to swap a day, or pick the other week.
               </p>
               <button className="kg-ich-btn" onClick={() => onStart(offset, "open")} style={big("#fff", INK)}>
-                <Icon name="next" size={26} stroke={2} style={{ color: SAKURA_DP }} />
+                <Icon name="next" size={26} stroke={2} style={{ color: ACCENT_DP }} />
                 <span style={{ fontSize: 15.5, fontWeight: 800 }}>Open {wk.label.toLowerCase()}</span>
               </button>
             </>
           ) : (
             <>
               <button className="kg-ich-btn" onClick={() => onStart(offset, "surprise")} disabled={!hasRecipes}
-                style={{ ...big(`linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, "#fff"), opacity: hasRecipes ? 1 : .55,
-                  boxShadow: "0 8px 18px rgba(214,91,120,.30)" }}>
+                style={{ ...big(`linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, "#fff"), opacity: hasRecipes ? 1 : .55,
+                  boxShadow: "0 8px 18px rgba(78,158,104,.30)" }}>
                 <Icon name="dice" size={30} stroke={1.9} />
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: "block", fontSize: 15.5, fontWeight: 800 }}>Surprise me</span>
@@ -3729,8 +3734,8 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
           {/* pick/take — hidden input under the dashed pill (capture opens the camera) */}
           <label className="kg-ich-btn"
             style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%",
-              minHeight: 48, background: "#fff", border: `2px dashed ${SAKURA}`, borderRadius: R_LG,
-              color: file ? INK : SAKURA_DP, fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800,
+              minHeight: 48, background: "#fff", border: `2px dashed ${ACCENT}`, borderRadius: R_LG,
+              color: file ? INK : ACCENT_DP, fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800,
               padding: "11px 16px", textAlign: "center", boxShadow: SHADOW_SOFT,
               cursor: photoBusy ? "not-allowed" : "pointer", opacity: photoBusy ? .6 : 1 }}>
             <Icon name={file ? "image" : "camera"} size={19} stroke={2} />
@@ -3767,7 +3772,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
 
           <div style={{ display: "flex", justifyContent: "flex-end" }}>
             <button type="button" className="kg-ich-btn" onClick={submitPhoto} disabled={photoBusy || !file}
-              style={{ background: photoBusy || !file ? "#FFD9E1" : SAKURA_DP, border: "none", borderRadius: R_PILL,
+              style={{ background: photoBusy || !file ? "#CFE8D6" : ACCENT_DP, border: "none", borderRadius: R_PILL,
                 color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "11px 22px",
                 boxShadow: photoBusy || !file ? "none" : SHADOW_SOFT,
                 cursor: photoBusy || !file ? "not-allowed" : "pointer" }}>
@@ -3805,7 +3810,7 @@ function _zoneRect(z, active, num, count) {
     out += `<text x="${z.cx}" y="${ty + 18 + i * 14}" text-anchor="middle" font-weight="700" font-size="${z.w < 130 ? 11 : 12.5}" fill="${active ? INK : INK_SOFT}">${_esc(ln)}</text>`;
   });
   if (active) {
-    out += `<circle cx="${z.x + 16}" cy="${z.y + 16}" r="13" fill="${SAKURA}"/>`;
+    out += `<circle cx="${z.x + 16}" cy="${z.y + 16}" r="13" fill="${ACCENT}"/>`;
     out += `<text x="${z.x + 16}" y="${z.y + 21}" text-anchor="middle" font-size="14" font-weight="800" fill="#fff">${num}</text>`;
     out += `<g transform="translate(${z.x + z.w - 14},${z.y + 16})"><rect x="-16" y="-11" width="32" height="22" rx="11" fill="#fff" stroke="${z.accent}" stroke-width="2"/><text x="0" y="5" text-anchor="middle" font-size="12" font-weight="800" fill="${z.accent}">${count}×</text></g>`;
   }
@@ -3819,7 +3824,7 @@ function buildFloorplanSVG(route) {
   const numOf = {}; route.stops.forEach((s, i) => { numOf[s.zone.id] = i + 1; });
   const [vw, vh] = [STORE.viewBox[2], STORE.viewBox[3]];
   let svg = `<svg viewBox="0 0 ${vw} ${vh}" width="100%" role="img" aria-label="Floorplan of Jumbo Gent with the walking route">`;
-  svg += `<defs><marker id="ichArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#FF6E92"/></marker></defs>`;
+  svg += `<defs><marker id="ichArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3F8F5A"/></marker></defs>`;
   // the real building is a slanted trapezoid (entrance wall runs diagonally) — draw its outline
   // when the store file carries one, else the old plain rounded box
   svg += STORE.outline
@@ -3841,13 +3846,13 @@ function buildFloorplanSVG(route) {
     const pts = route.path.map(p => [p.cx, p.cy]);
     let d = `M ${pts[0][0]} ${pts[0][1]}`;
     for (let i = 1; i < pts.length; i++) d += ` L ${pts[i][0]} ${pts[i][1]}`;
-    svg += `<path d="${d}" fill="none" stroke="${SAKURA}" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 10" opacity="0.9" marker-end="url(#ichArrow)"/>`;
+    svg += `<path d="${d}" fill="none" stroke="${ACCENT}" stroke-width="4" stroke-linecap="round" stroke-dasharray="2 10" opacity="0.9" marker-end="url(#ichArrow)"/>`;
     for (let i = 1; i < pts.length; i++) {
       const mx = (pts[i - 1][0] + pts[i][0]) / 2, my = (pts[i - 1][1] + pts[i][1]) / 2;
       const ang = Math.atan2(pts[i][1] - pts[i - 1][1], pts[i][0] - pts[i - 1][0]) * 180 / Math.PI;
-      svg += `<g transform="translate(${mx},${my}) rotate(${ang})"><path d="M-5,-5 L5,0 L-5,5 z" fill="#FF6E92"/></g>`;
+      svg += `<g transform="translate(${mx},${my}) rotate(${ang})"><path d="M-5,-5 L5,0 L-5,5 z" fill="#3F8F5A"/></g>`;
     }
-    pts.forEach(p => { svg += `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="#fff" stroke="#FF6E92" stroke-width="2.5"/>`; });
+    pts.forEach(p => { svg += `<circle cx="${p[0]}" cy="${p[1]}" r="4.5" fill="#fff" stroke="#3F8F5A" stroke-width="2.5"/>`; });
   }
   return svg + "</svg>";
 }
@@ -3872,7 +3877,7 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
         style={{ width: "100%", maxWidth: 640, maxHeight: "94%", background: CARD,
           borderRadius: `${R_LG}px ${R_LG}px 0 0`, overflow: "hidden", display: "flex", flexDirection: "column",
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
-        <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff" }}>
+        <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff" }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
           <CloseButton onClick={onClose} />
           {/* keep clear of the round close button parked at top-right: at phone width the store
@@ -3891,8 +3896,8 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
             {route.stops.map((s, i) => (
               <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 13px", marginBottom: 10, background: "#FFFCF8" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15 }}>
-                  <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: SAKURA, color: "#fff",
-                    fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 2px 6px rgba(255,157,178,.5)" }}>{i + 1}</span>
+                  <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: ACCENT, color: "#fff",
+                    fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 2px 6px rgba(116,190,137,.5)" }}>{i + 1}</span>
                   <I n={zoneIcon(s.zone)} />{s.zone.label}
                   <span style={{ marginLeft: "auto", fontSize: 12, color: INK_SOFT, fontWeight: 700 }}>{s.items.length}×</span>
                 </div>
@@ -3904,7 +3909,7 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
                         <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`} style={{ minHeight: 46 }}>
                           <input type="checkbox" checked={on} onChange={() => onToggle(key)} />
                           <span className="kg-ich-gnm">{it.name}</span>
-                          {it.qty ? <span style={{ fontSize: 13, fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{fmtAmount(it.qty, it.unit)}</span> : null}
+                          {it.qty ? <span style={{ fontSize: 13, fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{fmtAmount(it.qty, it.unit)}</span> : null}
                         </label>
                       </li>
                     );

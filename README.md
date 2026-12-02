@@ -34,7 +34,7 @@ with no KG dashboard around it.
 
 ## Look and feel
 
-Kawaii-bento stays (cream ground, sakura + matcha, rounded fonts, the mascots). Since 02DEC26 it carries
+Kawaii-bento stays (cream ground, rounded fonts, the mascots). Matcha green is the accent since 02DEC26 (buttons, active tabs, chips, headings); sakura pink is kept for the mascots, the basket mark, the meat tag, delete and errors. Since 02DEC26 it carries
 the craft learned building Futari:
 
 - **Own drawn icons, no emoji in the interface.** `src/icons.jsx` (renderers + the brand `Mark`) over

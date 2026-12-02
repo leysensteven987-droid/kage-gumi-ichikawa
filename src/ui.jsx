@@ -49,10 +49,10 @@ export function useBusy() {
   return [busy, run];
 }
 
-// Light kawaii pills (no dark toast — Steven 02DEC26): cream for info + the undo offer, matcha for
+// Light kawaii pills (no dark toast — Steven 02DEC26): cream for info + the undo offer (matcha button), matcha for
 // a confirmation, blush for a failure. `btn` is the action button's fill.
 const TONE = {
-  info:  { bg: "#FFFDF9", fg: "#5B4750", icon: "check", accent: "#F26D8B", border: "#F0DFCD", btn: "#FF9DB2" },
+  info:  { bg: "#FFFDF9", fg: "#5B4750", icon: "check", accent: "#3F8F5A", border: "#F0DFCD", btn: "#74BE89" },
   ok:    { bg: "#EAF7EE", fg: "#3F7F55", icon: "check", accent: "#5FAE77", border: "#CDEBD6", btn: "#5FAE77" },
   error: { bg: "#FFECEF", fg: "#B5415E", icon: "alert", accent: "#D65B78", border: "#FFC2CE", btn: "#D65B78" },
 };
