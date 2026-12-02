@@ -13,7 +13,8 @@
     "pull": "node engine/pull-box-history.mjs",
     "enrich": "node engine/enrich-recipes.mjs",
     "clean": "node engine/backfill-clean.mjs",
-    "timing": "node engine/timing-pass.mjs"
+    "timing": "node engine/timing-pass.mjs",
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.113.0",

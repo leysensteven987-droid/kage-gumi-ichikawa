@@ -67,6 +67,10 @@ Two ways to run:
 - **One port (built app):** `npm run build`, then `npm run start` — the Express server
   serves the built UI **and** the API together on `http://localhost:5273`.
 
+`ICHIKAWA_DATA_DIR` points the server at another data folder and `ICHIKAWA_PORT` at
+another port (`0` = any free one) — how `npm test` runs a real server without touching
+`data/`. Tests: `npm test`.
+
 ## Recipe engine (HelloFresh)
 
 The `engine/` scripts build the personal corpus. HelloFresh Belgium sits behind Datadome,
@@ -110,6 +114,31 @@ web UI doesn't already use. All payloads are JSON.
 | `PUT` | `/api/pantry` | `{ items: [...] }` — replaces the whole list, max 400 rows. `qty` is a number > 0 or `null` ("have some, amount unknown"); `added` is `YYYY-MM-DD` |
 | `GET` | `/api/shopping` | → `{ items, count }` — manual list extras (toothpaste, coffee), `[{name, unit, qty}]` |
 | `PUT` | `/api/shopping` | `{ items: [...] }` — replaces the whole list, max 400 rows. `qty` is a number > 0 or `null` ("just grab some"); a blank/bad amount degrades to `null`, never drops the line |
+| `GET` | `/api/plan` | → the week plan document (see below) + `updated` |
+| `PUT` | `/api/plan` | the whole plan document; sanitized through `src/lib/plan.js` `sanitizePlanDoc` (7 slots per week, servings 1–24, weeks older than 35 days dropped) |
+| `GET` | `/api/history` | → `{ items }`, what was cooked, newest first: `[{id, recipeId, title, date, servings}]` |
+| `POST` | `/api/history` | `{ recipeId, title, date: YYYY-MM-DD, servings }` → `{ ok, item }`; max 3000 entries kept |
+| `DELETE` | `/api/history/:id` | removes one entry (the undo of "Cooked it"); `404` when gone |
+| `GET` | `/api/health` | → `{ ok, service, version }` — answers **before** the lock, carries no data |
+
+`PUT /api/recipes/:id` also takes `favorite: true|false` (★) and `keep: true` (the undo of
+a library remove).
+
+**The plan document** (`data/plan.json`, gitignored) is shared by every device, so the phone
+and the laptop plan the same week:
+
+```json
+{ "v": 2, "servingsDefault": 2,
+  "weeks":   { "2026-11-30": [ {"id": "…", "servings": 2}, null, {"id": "…", "servings": 3, "leftover": true}, … ] },
+  "checked": { "2026-11-30": ["<line key>", …] },
+  "forced":  { "2026-11-30": ["<line key>", …] },
+  "cooked":  { "2026-11-30:0:<recipeId>": { "historyId": "…", "taken": [{name, unit, qty}] } } }
+```
+
+A week is always 7 slots (MON..SUN), `null` = nothing planned. `leftover: true` means that
+day eats what the nearest earlier day with the same dish cooked: that day cooks for both, the
+leftover day buys nothing. Line keys are `src/lib/shopping.js` `lineKey()` (= the pantry key).
+`taken` is exactly what "Cooked it" removed from the pantry, so its undo puts back only that.
 
 Two behaviours worth knowing before writing a second client:
 

@@ -33,7 +33,8 @@ login with the sibling apps. Release-ready when all of these hold:
 
 ## REL — public release lane
 
-- [ ] **REL-01** Test harness and a public health probe. `[next]`
+- [~] **REL-01** Test harness and a public health probe. `[next]`
+  - **02DEC26 (revision):** `npm test` exists (`test/*.test.mjs`, node --test): lib maths + a server booted on port 0 against a temp `ICHIKAWA_DATA_DIR`; covers health, plan, history, recipe favorite/keep/remove. `GET /api/health` is live before the lock. **Left:** recipes add, pantry + shopping round-trips, ingredients PUT, photo routes, lock gate (locked → 401, unlocked → 200).
   - Add `npm test` (`node --test`, no new framework) with a helper that boots the Express app on an ephemeral port against a temp data dir.
   - First tests: recipes list/add/remove, pantry and shopping round-trips, lock gate (locked → 401 JSON, unlocked → 200).
   - Add `GET /api/health` → `{ ok, service, version }` that answers BEFORE the lock (no data in it); add it to the night smoke later.
@@ -57,10 +58,10 @@ login with the sibling apps. Release-ready when all of these hold:
 
 ## TUNE — fine-tuning lane
 
-- [ ] **TUNE-01** Shopping list maths: merge the same ingredient across planned recipes (unit normalisation g/kg, ml/l, stuks, el/tl), sum quantities, keep the original lines on tap. Tests with real-shaped recipe fixtures (no personal data).
-- [ ] **TUNE-02** Pantry exclusion: staples marked in the pantry drop off the list (or show as "have it"), with a one-tap "need it anyway".
+- [x] **TUNE-01** _(02DEC26: `src/lib/units.js` + `src/lib/shopping.js`, tested)_ Shopping list maths: merge the same ingredient across planned recipes (unit normalisation g/kg, ml/l, stuks, el/tl), sum quantities, keep the original lines on tap. Tests with real-shaped recipe fixtures (no personal data).
+- [x] **TUNE-02** _(02DEC26: covered list + "Need it" / NEED ANYWAY per week, synced)_ Pantry exclusion: staples marked in the pantry drop off the list (or show as "have it"), with a one-tap "need it anyway".
 - [ ] **TUNE-03** Recipe library at scale: the corpus is ~1.6 MB and loads whole — paginate or slim the list payload (cards only), lazy-load the detail. Measure before/after payload and first paint; note numbers in the report.
-- [ ] **TUNE-04** Search and filters: title + ingredient search (accent-insensitive, Dutch), filters for cuisine, time, already-planned; keyboard and screen-reader friendly.
+- [~] **TUNE-04** _(02DEC26: multi-word, accent-insensitive search + ★ favourites + sort; already-planned filter still open)_ Search and filters: title + ingredient search (accent-insensitive, Dutch), filters for cuisine, time, already-planned; keyboard and screen-reader friendly.
 - [ ] **TUNE-05** Store route accuracy: unmatched ingredients surface as "where is this?" with a one-tap zone pick that is remembered (per user later); report the unmatched rate on the current corpus before/after.
 - [ ] **TUNE-06** Offline in store: the shopping list and route work with no signal (service worker caches the list API response; ticks queue and sync back).
 - [ ] **TUNE-07** Photo-to-recipe quality: retry once on malformed model output, schema-validate the result, show what was guessed so the user can fix it; test with a stubbed model.

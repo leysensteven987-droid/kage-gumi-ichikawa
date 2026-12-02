@@ -27,29 +27,12 @@
  * forever after the first purchase.
  */
 import { normalize, classify } from "./jumboRoute.js";
+import { canonUnit, toBase } from "./units.js";
 
-// Unit spellings that mean the same shelf. Dutch — these match ingredient DATA.
-const UNIT_ALIAS = {
-  g: "g", gr: "g", gram: "g", grammen: "g",
-  kg: "kg", kilo: "kg",
-  ml: "ml", cl: "cl", l: "l", liter: "l", lt: "l",
-  el: "el", eetlepel: "el", eetlepels: "el",
-  tl: "tl", theelepel: "tl", theelepels: "tl",
-  stuk: "stuk", stuks: "stuk", st: "stuk", stk: "stuk",
-  teen: "teen", tenen: "teen", teentje: "teen", teentjes: "teen",
-  zakje: "zakje", zakjes: "zakje",
-  blik: "blik", blikje: "blik", blikjes: "blik",
-  pak: "pak", pakken: "pak", pakje: "pak", pakjes: "pak",
-  bos: "bos", bosje: "bos", bosjes: "bos",
-  krop: "krop", bol: "bol", bollen: "bol",
-  snuf: "snuf", snufje: "snuf",
-  plak: "plak", plakken: "plak", plakje: "plak", plakjes: "plak",
-};
-
+// Unit spellings that mean the same shelf now live in units.js (shared with the
+// week list): gram/g/kg all key as "g", ml/cl/l as "ml", stuks/st as "stuk".
 export function normUnit(u) {
-  const s = String(u ?? "").toLowerCase().trim();
-  if (!s) return "";
-  return UNIT_ALIAS[s] || s;
+  return canonUnit(u).unit;
 }
 
 // The identity a pantry line keeps. Falls back to the plain lowercased name
@@ -125,21 +108,33 @@ export function pantryIndex(items) {
   return m;
 }
 
+// A pantry line's amount in the base unit of its key (kg stock counts in g).
+function heldBase(held) {
+  if (!held || held.qty == null) return null;
+  return (Number(held.qty) || 0) * canonUnit(held.unit).factor;
+}
+
 /**
  * Split a week's shopping list against what is already at home.
  *
- * Returns { toBuy, covered }. Rows in BOTH carry `want` (what the week needs)
- * and `have` (what the pantry holds, null = unmeasured). A toBuy row's `qty` is
+ * `list` rows are in BASE units (see units.js / shopping.js). Returns
+ * { toBuy, covered }. Rows in BOTH carry `want` (what the week needs) and
+ * `have` (what the pantry holds, null = unmeasured). A toBuy row's `qty` is
  * REWRITTEN to the shortfall — so the route engine, the aisle checklist and the
  * floorplan sheet all show what to actually put in the trolley, untouched.
+ *
+ * `forced` (a Set of stock keys) is the "need it anyway" escape hatch: those
+ * lines skip the pantry entirely and are bought in full, marked `forced`.
  */
-export function planShopping(list, stock) {
+export function planShopping(list, stock, forced = null) {
   const idx = pantryIndex(stock);
   const toBuy = [], covered = [];
   for (const it of list || []) {
-    const held = idx.get(stockKey(it.name, it.unit));
-    const have = held ? (held.qty == null ? null : Number(held.qty) || 0) : 0;
+    const key = stockKey(it.name, it.unit);
     const want = Number(it.qty) || 0;
+    if (forced && forced.has(key)) { toBuy.push({ ...it, want, have: 0, need: want, forced: true }); continue; }
+    const held = idx.get(key);
+    const have = held ? heldBase(held) : 0;
     // Unmeasured stock ("have olive oil") covers the line whatever the amount:
     // you do not re-buy oil because the recipe asked for 1 el of it.
     if (have === null) { covered.push({ ...it, want, have: null, need: 0 }); continue; }
@@ -159,7 +154,8 @@ export function planShopping(list, stock) {
  * Put shopping away: fold lines into stock, refreshing the clock on what was
  * topped up. A line with no measurable qty becomes null ("have some"), and a
  * null already on the shelf stays null — you cannot make "some salt" numeric by
- * buying more of it.
+ * buying more of it. Amounts convert into the unit the shelf line already uses
+ * (300 g put away onto a "1 kg" line makes 1.3 kg).
  */
 export function addStock(stock, lines, today) {
   const out = [...(stock || [])];
@@ -168,17 +164,19 @@ export function addStock(stock, lines, today) {
     const name = String(ln?.name ?? "").trim();
     if (!name) continue;
     const unit = String(ln?.unit ?? "").trim();
-    const add = Number(ln?.qty);
+    const add = toBase(ln?.qty, unit).qty;
     const key = stockKey(name, unit);
     const i = at.get(key);
     if (i == null) {
-      out.push({ name, unit, qty: Number.isFinite(add) && add > 0 ? round2(add) : null, added: today });
+      const n = Number(ln?.qty);
+      out.push({ name, unit, qty: Number.isFinite(n) && n > 0 ? round2(n) : null, added: today });
       at.set(key, out.length - 1);
     } else {
       const cur = out[i];
-      const qty = cur.qty == null || !Number.isFinite(add) || add <= 0
+      const f = canonUnit(cur.unit).factor;
+      const qty = cur.qty == null || add == null || add <= 0
         ? null                                   // unmeasured on either side stays unmeasured
-        : round2((Number(cur.qty) || 0) + add);
+        : round2((Number(cur.qty) || 0) + add / f);
       out[i] = { ...cur, qty, added: today };
     }
   }
@@ -194,16 +192,36 @@ export function takeStock(stock, lines) {
   const out = [...(stock || [])];
   const at = new Map(out.map((it, i) => [stockKey(it.name, it.unit), i]));
   for (const ln of lines || []) {
-    const take = Number(ln?.qty);
-    if (!Number.isFinite(take) || take <= 0) continue;
+    const take = toBase(ln?.qty, ln?.unit).qty;
+    if (take == null || take <= 0) continue;
     const i = at.get(stockKey(ln?.name, ln?.unit));
     if (i == null) continue;
     const cur = out[i];
     if (cur.qty == null) continue;
-    const left = round2((Number(cur.qty) || 0) - take);
+    const left = round2((Number(cur.qty) || 0) - take / canonUnit(cur.unit).factor);
     out[i] = { ...cur, qty: left > EPS ? left : 0 };
   }
   return out.filter((it) => it.qty == null || it.qty > EPS);
+}
+
+/**
+ * What takeStock(stock, lines) would actually remove, as lines in base units —
+ * capped at what the shelf held, nothing for unmeasured stock or missing lines.
+ * Stored with a "cooked" flag so its undo restores exactly this.
+ */
+export function stockTaken(stock, lines) {
+  const idx = pantryIndex(stock);
+  const out = [];
+  for (const ln of lines || []) {
+    const want = toBase(ln?.qty, ln?.unit);
+    if (want.qty == null || want.qty <= 0) continue;
+    const held = idx.get(stockKey(ln?.name, ln?.unit));
+    const have = held ? heldBase(held) : 0;
+    if (!have) continue; // null (spice rack) or absent: nothing comes off
+    const q = round2(Math.min(have, want.qty));
+    if (q > EPS) out.push({ name: String(ln.name).trim(), unit: want.unit, qty: q });
+  }
+  return out;
 }
 
 // Set one line to an exact amount (the pantry sheet's ± steppers and the
@@ -226,14 +244,15 @@ export function removeStock(stock, key) {
 
 // Scale a recipe's ingredients to the planned servings — the same maths the
 // shopping list does, reused so "cooked it" draws down exactly what was bought.
+// Lines come back in BASE units (g / ml / stuk …).
 export function recipeLines(recipe, servings) {
   if (!recipe) return [];
   const scale = servings / (recipe.servings || servings || 1);
   return (recipe.ingredients || [])
     .filter((ing) => (ing?.name || "").trim())
-    .map((ing) => ({
-      name: ing.name.trim(),
-      unit: (ing.unit || "").trim(),
-      qty: Number(ing.qty) ? round2(Number(ing.qty) * scale) : null,
-    }));
+    .map((ing) => {
+      const n = Number(ing.qty);
+      const base = toBase(Number.isFinite(n) && n > 0 ? n * scale : null, ing.unit);
+      return { name: ing.name.trim(), unit: base.unit, qty: base.qty == null ? null : round2(base.qty) };
+    });
 }

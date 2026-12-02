@@ -12,7 +12,7 @@
 // missing seed degrades to an empty list.
 
 import express from "express";
-import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -20,6 +20,7 @@ import { processUrl } from "../engine/enrich-recipes.mjs";
 import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
 import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
+import { sanitizePlanDoc } from "../src/lib/plan.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -52,7 +53,13 @@ const REPO_ROOT = path.resolve(__dirname, "..");
   }
 })();
 
-const DATA_DIR = path.join(REPO_ROOT, "data");
+// ICHIKAWA_DATA_DIR points the whole server at another data folder — the test
+// suite runs against a throwaway copy, never the real corpus. The committed seed
+// always comes from the repo.
+const DATA_DIR = process.env.ICHIKAWA_DATA_DIR ? path.resolve(process.env.ICHIKAWA_DATA_DIR) : path.join(REPO_ROOT, "data");
+const PKG_VERSION = (() => {
+  try { return JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version || ""; } catch { return ""; }
+})();
 const RECIPES_DIR = path.join(DATA_DIR, "recipes");
 // Photo inbox: a phone snapshot of a cookbook page / recipe card parks here as
 // <id>.<ext> + a <id>.json sidecar until it is turned into a real recipe under
@@ -61,7 +68,22 @@ const RECIPES_DIR = path.join(DATA_DIR, "recipes");
 // POST /api/recipes/photo/recipe below, which the user has to ask for.
 // Gitignored: these are personal photos.
 const PHOTO_DIR = path.join(DATA_DIR, "photo-inbox");
-const SEED_FILE = path.join(DATA_DIR, "recipes.sample.json");
+const SEED_FILE = path.join(REPO_ROOT, "data", "recipes.sample.json");
+
+// Write-then-rename: a crash or a full disk mid-write leaves the old file, never
+// half a JSON document (the plan is rewritten on every tap).
+function writeJsonAtomic(file, value) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value, null, 2));
+  renameSync(tmp, file);
+}
+
+// Local calendar day (the kitchen's, not UTC) as YYYY-MM-DD.
+function todayLocal(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 const DIST_DIR = path.join(REPO_ROOT, "dist");
 
 // Load the recipe corpus, falling back to the committed seed, then to empty.
@@ -164,6 +186,9 @@ function buildRecipePatch(body) {
     if (k in body) { const n = sanitizeNum(body[k]); if (n !== undefined) patch[k] = n; }
   }
   if ("tags" in body) { const t = sanitizeTags(body.tags); if (t !== undefined) patch.tags = t; }
+  if ("favorite" in body && typeof body.favorite === "boolean") patch.favorite = body.favorite;
+  // keep:true is the undo of a library remove (POST …/remove sets keep:false)
+  if (body.keep === true) patch.keep = true;
   if ("ingredients" in body) { const ing = sanitizeIngredients(body.ingredients); if (ing) patch.ingredients = ing; }
   if ("steps" in body) { const st = sanitizeSteps(body.steps); if (st) patch.steps = st; }
   return patch;
@@ -310,6 +335,9 @@ function restoreCorpus(snap) {
 
 const app = express();
 app.use(httpsOnly); // before lock — the passphrase page must never render over http
+// Liveness probe for the deploy smoke test — answered BEFORE the lock, and it
+// carries nothing but the service name and version.
+app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ichikawa", version: PKG_VERSION }));
 app.use(lock); // FIRST gate — everything below is behind it, including static + /api
 // Every route keeps the SMALL default body limit (~100kb) — except the photo
 // upload, which brings its own 25mb parser. The global parser has to step aside
@@ -561,8 +589,7 @@ app.put("/api/pantry", (req, res) => {
   const items = sanitizePantry(req.body?.items);
   if (!items) return res.status(400).json({ error: "invalid pantry" });
   try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(PANTRY_FILE, JSON.stringify({ items, updated: new Date().toISOString() }, null, 2));
+    writeJsonAtomic(PANTRY_FILE, { items, updated: new Date().toISOString() });
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save pantry" });
@@ -611,11 +638,96 @@ app.put("/api/shopping", (req, res) => {
   const items = sanitizeShopping(req.body?.items);
   if (!items) return res.status(400).json({ error: "invalid shopping list" });
   try {
-    mkdirSync(DATA_DIR, { recursive: true });
-    writeFileSync(SHOPPING_FILE, JSON.stringify({ items, updated: new Date().toISOString() }, null, 2));
+    writeJsonAtomic(SHOPPING_FILE, { items, updated: new Date().toISOString() });
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save shopping list" });
+  }
+});
+
+// ─── Week plan — the same week on every device ───────────────────────────────
+// data/plan.json: both plannable weeks as 7 day slots ({id, servings,
+// leftover?} | null), the household servings default, the shop ticks and the
+// "need it anyway" keys per week, and the cooked flags. One small document,
+// whole-doc GET/PUT like the pantry; src/lib/plan.js sanitizePlanDoc() is the
+// one gate the server and the client both run it through. `updated` lets a
+// client see that another device wrote after it.
+const PLAN_FILE = path.join(DATA_DIR, "plan.json");
+
+function readPlan() {
+  try {
+    const raw = JSON.parse(readFileSync(PLAN_FILE, "utf8"));
+    return { ...sanitizePlanDoc(raw, todayLocal()), updated: typeof raw?.updated === "string" ? raw.updated : null };
+  } catch {
+    return { ...sanitizePlanDoc({}, todayLocal()), updated: null };
+  }
+}
+
+app.get("/api/plan", (_req, res) => res.json(readPlan()));
+
+app.put("/api/plan", (req, res) => {
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+    return res.status(400).json({ error: "invalid plan" });
+  }
+  const doc = { ...sanitizePlanDoc(req.body, todayLocal()), updated: new Date().toISOString() };
+  try {
+    writeJsonAtomic(PLAN_FILE, doc);
+    return res.json({ ok: true, ...doc });
+  } catch {
+    return res.status(500).json({ error: "failed to save the plan" });
+  }
+});
+
+// ─── Cooked history — what was actually made, and when ───────────────────────
+// Append-only log written by "Cooked it" (and removed by its undo). Feeds the
+// "last cooked" line on a recipe, the recently-cooked strip, and Surprise me,
+// which skips what was eaten in the last two weeks.
+const HISTORY_FILE = path.join(DATA_DIR, "history.json");
+const MAX_HISTORY = 3000;
+
+function readHistory() {
+  try {
+    const raw = JSON.parse(readFileSync(HISTORY_FILE, "utf8"));
+    const items = Array.isArray(raw) ? raw : raw?.items;
+    return Array.isArray(items) ? items.filter((it) => it && typeof it.id === "string" && typeof it.recipeId === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+app.get("/api/history", (_req, res) => {
+  const items = readHistory().sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  res.json({ items, count: items.length });
+});
+
+app.post("/api/history", (req, res) => {
+  const b = req.body || {};
+  const recipeId = typeof b.recipeId === "string" ? b.recipeId.trim() : "";
+  if (!recipeId || recipeId.length > 200 || /[\\/]/.test(recipeId) || recipeId.includes("..")) {
+    return res.status(400).json({ error: "invalid recipe" });
+  }
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date ?? "")) ? String(b.date) : todayLocal();
+  const servings = Number.isFinite(Number(b.servings)) && Number(b.servings) > 0 ? Math.min(99, Math.round(Number(b.servings))) : null;
+  const item = { id: newPhotoId(), recipeId, title: sanitizeStr(b.title) || recipeId, date, servings };
+  try {
+    const items = [item, ...readHistory()].slice(0, MAX_HISTORY);
+    writeJsonAtomic(HISTORY_FILE, { items, updated: new Date().toISOString() });
+    return res.json({ ok: true, item });
+  } catch {
+    return res.status(500).json({ error: "failed to save the history" });
+  }
+});
+
+app.delete("/api/history/:id", (req, res) => {
+  const id = req.params.id;
+  const items = readHistory();
+  const next = items.filter((it) => it.id !== id);
+  if (next.length === items.length) return res.status(404).json({ error: "not found" });
+  try {
+    writeJsonAtomic(HISTORY_FILE, { items: next, updated: new Date().toISOString() });
+    return res.json({ ok: true });
+  } catch {
+    return res.status(500).json({ error: "failed to save the history" });
   }
 });
 
@@ -894,7 +1006,7 @@ app.get(/^\/(?!api\/).*/, (_req, res) => {
   res.status(404).send("UI not built yet — run `npm run build`.");
 });
 
-const PORT = process.env.ICHIKAWA_PORT || 5273;
-app.listen(PORT, () => {
-  console.log(`Ichikawa 市川 — Market Scout listening on http://localhost:${PORT}`);
+const PORT = process.env.ICHIKAWA_PORT ?? 5273; // 0 = any free port (the test suite)
+const server = app.listen(Number(PORT), () => {
+  console.log(`Ichikawa 市川 — Market Scout listening on http://localhost:${server.address().port}`);
 });

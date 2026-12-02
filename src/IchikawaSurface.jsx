@@ -1,4 +1,5 @@
 /**
+ * @vibe-author STLE @version 13 @date 02DEC26 @comment Revisie — weekplan per dag (dag kiezen, lege dagen, verplaatsen, restjes-dag) en gesynchroniseerd tussen gsm en laptop; porties per dag + recept-editor die herschaalt en dezelfde hoeveelheden toont als de kaart; boodschappenlijst voegt g/kg en ml/l samen, "toch nodig", lijst delen; kookmodus met dagkeuze, staptimers en scherm-aan; favorieten + kookgeschiedenis (Verras me kiest favorieten en slaat recent gegeten over)
  * @vibe-author STLE @version 12 @date 09AUG26 @comment Voorraadkast (貯) — wat al in huis is gaat van de boodschappenlijst af; afvinken in de winkel zet het in de kast, "gekookt" haalt het er weer uit, en per zone een houdbaarheidsvlag
  * @vibe-author STLE @version 11 @date 02AUG26 @comment Foto → recept — kies één of meer gefotografeerde pagina's van hetzelfde gerecht en laat de server ze met Claude uitlezen tot een echt, bewerkbaar recept
  * @vibe-author STLE @version 10 @date 30JUL26 @comment Interface is nu Engels — alle UI-copy, dag/maand-labels, filters, winkelzones en servermeldingen vertaald; recepten (titels, stappen, ingrediënten, keuken) blijven in hun eigen taal
@@ -13,8 +14,14 @@ import STORE from "../data/jumbo-gent-store.json";
 import { buildRoute } from "./lib/jumboRoute.js";
 import {
   planShopping, addStock, takeStock, setStock, removeStock,
-  recipeLines, stockKey, pantryIndex, ageOf, todayISO,
+  recipeLines, stockTaken, stockKey, pantryIndex, ageOf, todayISO, daysBetween,
 } from "./lib/pantry.js";
+import { fmtAmount, toBase } from "./lib/units.js";
+import {
+  DAYS, DEFAULT_SERVINGS, MAX_SERVINGS, emptyWeek, sanitizeWeek, sanitizePlanDoc, migrateLegacyPlans,
+  cookServings, leftoverSource, feedsDays, setDay, clearDay, swapDays, firstEmptyDay, surpriseWeek,
+} from "./lib/plan.js";
+import { buildWeekList, lineKey, displayName, shareText } from "./lib/shopping.js";
 
 /* ──────────────────────────────────────────────────────────────────────────
    ICHIKAWA · 市川 · MARKET SCOUT   (kage-gumi personal operative)
@@ -103,18 +110,13 @@ const R_LG = 26, R_MD = 18, R_SM = 12, R_PILL = 999;
 const F_ROUND   = "'M PLUS Rounded 1c','Baloo 2',ui-rounded,'Segoe UI',system-ui,sans-serif";
 const F_DISPLAY = "'Baloo 2','M PLUS Rounded 1c',ui-rounded,system-ui,sans-serif";
 
-// The week plans all 7 days (MON–SUN). Six distinct recipes fill the seven day-
-// slots: the "surprise me" randomizer cooks Tuesday's dish twice (TUE + WED), so
-// a full week is 6 recipes over 7 dinners. Manual planning honours the same cap.
-const MAX_DINNERS = 7;
+// The week is 7 DAY SLOTS (MON–SUN), each empty or one dish with its own
+// servings — see src/lib/plan.js. A day can also eat an earlier day's
+// leftovers ("cook once, eat twice"); Surprise me does that TUE → WED.
+const MAX_DINNERS = DAYS;
 
-// Fixed leftover pairing for the randomizer: the recipe placed on TUESDAY (day
-// index 1) is also served WEDNESDAY (index 2) — one cook, two dinners. Every
-// other day gets its own recipe. Day indices follow DAY_ABBR (MON=0 … SUN=6).
-const LEFTOVER_FROM = 1; // tuesday
-const LEFTOVER_TO   = 2; // wednesday
-// pick-index per day slot: MON..SUN → 6 distinct recipes (TUE==WED).
-const RANDOM_DAY_PICKS = [0, 1, 1, 2, 3, 4, 5];
+// "Not cooked lately" — Surprise me skips what was eaten in this many days.
+const RECENT_DAYS = 14;
 
 // ONE JS breakpoint — the single place a width lives. Desktop CSS keys off the
 // .kg-ich-desk / .kg-ich--wide classes this sets, never off a second number.
@@ -277,6 +279,26 @@ function fmtQty(n) {
   return Number.isInteger(r) ? String(r) : String(r).replace(/\.?0+$/, "");
 }
 
+// One recipe line at a given servings count, as it reads on a card: scaled and
+// unit-tidied ("200 gram" → "200 g", 1.5 stuk → "1½ stuk"). A line with no
+// measurable amount ("naar smaak Peper en zout") reads "to taste", never "0".
+function ingAmount(ing, scale) {
+  const n = Number(ing?.qty);
+  if (!Number.isFinite(n) || n <= 0) return "to taste";
+  const b = toBase(n * scale, ing.unit);
+  return b.unit === "g" || b.unit === "ml" ? fmtAmount(b.qty, b.unit) : fmtAmount(n * scale, ing.unit);
+}
+const scaleFor = (r, servings) => servings / (Number(r?.servings) || servings || 1);
+
+// "12 NOV" from a YYYY-MM-DD.
+function fmtISO(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ""));
+  return m ? `${m[3]} ${MON_ABBR[Number(m[2]) - 1] || ""}` : "";
+}
+
+// Accent-insensitive lowercase, for search ("creme" finds "crème").
+const fold = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+
 // Normalize steps to objects (back-compat: a legacy string step → active, no minutes).
 function normSteps(steps) {
   return (steps || []).map(s =>
@@ -310,10 +332,14 @@ const API_GET = (p) => fetch(p).then(r => (r.ok ? r.json() : Promise.reject(r.st
 
 // ─── Persistence — the plan must survive a reload in the aisle ──────────────
 const LS = {
-  plan:     "kg-ich-plan",     // legacy single-week plan (migrated into plans)
-  plans:    "kg-ich-plans",    // { "<monday YYYY-MM-DD>": [recipeId…] } — this + next week
-  servings: "kg-ich-servings",
-  checked:  "kg-ich-checked",
+  plan:     "kg-ich-plan",     // legacy single-week plan (migrated into planDoc)
+  plans:    "kg-ich-plans",    // legacy { "<monday>": [recipeId…] } (migrated into planDoc)
+  servings: "kg-ich-servings", // legacy global servings (→ planDoc.servingsDefault)
+  checked:  "kg-ich-checked",  // legacy ticks (dropped — keys changed with unit merging)
+  planDoc:  "kg-ich-plandoc",  // offline mirror of the server's plan.json
+  planDirty:"kg-ich-plandirty",// a plan change the server hasn't confirmed yet
+  history:  "kg-ich-history",  // offline mirror of the cooked history
+  timers:   "kg-ich-timers",   // running step timers in cook mode
   mode:     "kg-ich-mode",
   deskSide: "kg-ich-desk-side", // desktop-only: which job the side panel shows
   pantry:   "kg-ich-pantry",    // offline mirror of the server's pantry.json
@@ -338,14 +364,15 @@ const MODES = [
   { id: "cook", k: "火", label: "Cook" },
 ];
 
-// Grocery-line identity: name + unit (unit-aware dedupe key, also the tick key).
-const keyOf = it => `${it.name}__${it.unit || ""}`;
+// Grocery-line identity: normalized name + canonical unit (src/lib/shopping.js),
+// the same key the pantry uses — also the tick key.
+const keyOf = it => it.key || lineKey(it.name, it.unit);
 
 // Manual shopping-list extras (toothpaste, coffee — nothing a recipe asked for)
-// live in their own durable list. Identity uses the SAME lowercase name+unit key
-// the recipe aggregation uses, so a hand-added line and a recipe line for the
-// same thing collapse to one instead of sitting twice in the aisle.
-const shopKey = (name, unit) => `${String(name ?? "").trim().toLowerCase()}__${String(unit ?? "").trim().toLowerCase()}`;
+// live in their own durable list. Identity uses the SAME key the recipe
+// aggregation uses, so a hand-added line and a recipe line for the same thing
+// collapse to one instead of sitting twice in the aisle.
+const shopKey = (name, unit) => lineKey(name, unit);
 function addShoppingLine(list, line) {
   const name = String(line?.name ?? "").trim();
   if (!name) return list;
@@ -359,8 +386,13 @@ function addShoppingLine(list, line) {
   else {
     const cur = out[i];
     // unmeasured on either side stays unmeasured — "some coffee" isn't made
-    // numeric by adding another "some coffee".
-    out[i] = cur.qty == null || qty == null ? { name, unit, qty: null } : { name, unit, qty: Math.round((cur.qty + qty) * 100) / 100 };
+    // numeric by adding another "some coffee". Two measured amounts add up in
+    // the base unit (500 g + 1 kg = 1500 g).
+    if (cur.qty == null || qty == null) out[i] = { name: cur.name, unit: cur.unit, qty: null };
+    else {
+      const a = toBase(cur.qty, cur.unit), b = toBase(qty, unit);
+      out[i] = { name: cur.name, unit: a.unit, qty: Math.round((a.qty + b.qty) * 100) / 100 };
+    }
   }
   return out;
 }
@@ -482,6 +514,175 @@ function BentoMeter({ filled, total = MAX_DINNERS, cell = 20 }) {
   );
 }
 
+// Round an edited / rescaled quantity to something a person would type:
+// whole numbers from 10 up, two decimals below (0.25 stays 0.25, 187.5 → 188).
+function roundQty(n) {
+  if (!Number.isFinite(n)) return n;
+  return n >= 10 ? Math.round(n) : Math.round(n * 100) / 100;
+}
+
+// [− n +] — the one servings control (household default, a day, the editor).
+function Stepper({ value, min = 1, max = 99, onChange, label = "value", size = 34 }) {
+  const btn = (dis) => ({ width: size, height: size, borderRadius: "50%", border: "none", padding: 0,
+    background: dis ? "#F3E6D6" : "#FFF0F3", color: dis ? "#C7A98F" : SAKURA_DP,
+    fontSize: Math.round(size * 0.55), fontWeight: 800, lineHeight: 1, cursor: dis ? "not-allowed" : "pointer" });
+  return (
+    <div role="group" aria-label={label} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      <button type="button" className="kg-ich-btn" disabled={value <= min} aria-label={`fewer ${label}`}
+        onClick={() => onChange(Math.max(min, value - 1))} style={btn(value <= min)}>−</button>
+      <span aria-live="polite" style={{ minWidth: "2ch", textAlign: "center", fontSize: 15.5, fontWeight: 800, color: INK,
+        fontVariantNumeric: "tabular-nums" }}>{value}</span>
+      <button type="button" className="kg-ich-btn" disabled={value >= max} aria-label={`more ${label}`}
+        onClick={() => onChange(Math.min(max, value + 1))} style={btn(value >= max)}>+</button>
+    </div>
+  );
+}
+
+// Keep the screen on while cooking (Screen Wake Lock API). On by default in
+// cook mode; the browser drops the lock when the tab hides, so it is taken
+// again on return. Browsers without the API just don't show the toggle.
+function WakeToggle({ active }) {
+  const supported = typeof navigator !== "undefined" && "wakeLock" in navigator;
+  const [want, setWant] = useState(true);
+  const [held, setHeld] = useState(false);
+  useEffect(() => {
+    if (!supported || !active || !want) return undefined;
+    let lock = null, gone = false;
+    const take = async () => {
+      try {
+        lock = await navigator.wakeLock.request("screen");
+        if (gone) { lock.release().catch(() => {}); return; }
+        setHeld(true);
+        lock.addEventListener("release", () => setHeld(false));
+      } catch { setHeld(false); }
+    };
+    const onVis = () => { if (document.visibilityState === "visible") take(); };
+    take();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      gone = true;
+      document.removeEventListener("visibilitychange", onVis);
+      if (lock) lock.release().catch(() => {});
+      setHeld(false);
+    };
+  }, [supported, active, want]);
+  if (!supported) return null;
+  return (
+    <button type="button" className="kg-ich-btn" onClick={() => setWant(w => !w)} aria-pressed={want}
+      title={want ? "The screen stays on while you cook — tap to allow sleep" : "Tap to keep the screen on"}
+      style={{ background: want ? "#FFF5DE" : "#fff", border: `2px solid ${want ? TAMAGO : LINE}`, borderRadius: R_PILL,
+        color: want ? "#A87410" : INK_SOFT, fontSize: 12.5, fontWeight: 800, minHeight: 40, padding: "8px 14px" }}>
+      {want ? (held ? "☀ Screen stays on" : "☀ Screen on…") : "☾ Screen may sleep"}
+    </button>
+  );
+}
+
+// A short kitchen beep + buzz when a step timer runs out (no audio files).
+function ring() {
+  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 600]); } catch {}
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    [0, 0.35, 0.7].forEach(t => {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 880; o.type = "sine";
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.35, ctx.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.28);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.3);
+    });
+    setTimeout(() => ctx.close().catch(() => {}), 1500);
+  } catch {}
+}
+
+const fmtClock = (ms) => {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+// The method, one step per row: tap the text to tick it off, tap ⏱ to start a
+// countdown of the step's minutes. Ticks and running timers survive a reload
+// or a locked phone (stored per recipe in localStorage, end time not tick count).
+function CookSteps({ steps, runKey }) {
+  const [st, setSt] = useState(() => {
+    const all = lsRead(LS.timers, {});
+    const mine = all && typeof all === "object" ? all[runKey] : null;
+    return { done: Array.isArray(mine?.done) ? mine.done : [], ends: mine?.ends && typeof mine.ends === "object" ? mine.ends : {} };
+  });
+  const [now, setNow] = useState(() => Date.now());
+  const rung = useRef(new Set());
+  const persist = (next) => {
+    const all = lsRead(LS.timers, {});
+    const base = all && typeof all === "object" ? all : {};
+    // keep only this recipe + anything touched in the last day
+    const kept = {};
+    for (const [k, v] of Object.entries(base)) if (k !== runKey && v && v.at > Date.now() - 86400000) kept[k] = v;
+    if (next.done.length || Object.keys(next.ends).length) kept[runKey] = { ...next, at: Date.now() };
+    lsWrite(LS.timers, kept);
+  };
+  const update = (fn) => setSt(prev => { const n = fn(prev); persist(n); return n; });
+  const running = Object.keys(st.ends).length > 0;
+  useEffect(() => {
+    if (!running) return undefined;
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [running]);
+  useEffect(() => {
+    for (const [i, end] of Object.entries(st.ends)) {
+      if (end <= now && !rung.current.has(`${i}:${end}`)) { rung.current.add(`${i}:${end}`); ring(); }
+    }
+  }, [now, st.ends]);
+  const toggleDone = (i) => update(p => ({ ...p, done: p.done.includes(i) ? p.done.filter(x => x !== i) : [...p.done, i] }));
+  const toggleTimer = (i, min) => update(p => {
+    const ends = { ...p.ends };
+    if (ends[i]) delete ends[i]; else ends[i] = Date.now() + min * 60000;
+    return { ...p, ends };
+  });
+  return (
+    <div>
+      {steps.map((s, i) => {
+        const done = st.done.includes(i);
+        const end = st.ends[i];
+        const left = end ? end - now : null;
+        const over = left != null && left <= 0;
+        const min = Number(s.minutes) || 0;
+        return (
+          <div key={i} style={{ display: "flex", gap: 12, alignItems: "flex-start", padding: "11px 0",
+            borderBottom: i < steps.length - 1 ? `1px solid ${LINE}` : "none", opacity: done ? 0.5 : 1 }}>
+            <button type="button" className="kg-ich-btn" onClick={() => toggleDone(i)} aria-pressed={done}
+              aria-label={done ? `Step ${i + 1} done — tap to undo` : `Mark step ${i + 1} done`}
+              style={{ flexShrink: 0, width: 30, height: 30, borderRadius: "50%", border: "none", padding: 0,
+                background: done ? MATCHA : s.mode === "passive" ? RAMUNE : SAKURA, color: "#fff",
+                fontSize: 13.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              {done ? "✓" : i + 1}
+            </button>
+            <div onClick={() => toggleDone(i)} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
+              <div style={{ fontSize: 14.5, lineHeight: 1.6, color: INK, textDecoration: done ? "line-through" : "none" }}>{s.text}</div>
+              <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.14em", marginTop: 3,
+                color: s.mode === "passive" ? RAMUNE_DP : SAKURA_DP }}>
+                {s.mode === "passive" ? "WAITING" : "ACTIVE"}{min ? ` · ${min}′` : ""}
+              </div>
+            </div>
+            {min > 0 && !done && (
+              <button type="button" className="kg-ich-btn" onClick={() => toggleTimer(i, min)}
+                aria-label={end ? `Stop the timer of step ${i + 1}` : `Start a ${min} minute timer for step ${i + 1}`}
+                style={{ flexShrink: 0, minWidth: 64, minHeight: 38, borderRadius: R_PILL, padding: "6px 10px",
+                  border: end ? "none" : `2px solid ${LINE}`,
+                  background: over ? AZUKI : end ? RAMUNE_DP : "#fff", color: end ? "#fff" : INK_SOFT,
+                  fontSize: 13, fontWeight: 800, fontVariantNumeric: "tabular-nums",
+                  animation: over ? "ichPop .6s ease infinite alternate" : "none" }}>
+                {end ? (over ? "⏰ Done" : `⏱ ${fmtClock(left)}`) : `⏱ ${min}′`}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // Offline fallback — a tiny subset so the surface is never blank if the API is
 // unreachable. The full corpus is served by GET /api/recipes.
 const FALLBACK_RECIPES = [
@@ -529,44 +730,126 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return MODES.some(x => x.id === m) ? m : "plan";
   });
   // Two weeks are plannable: this week (cook from) and next week (shop for on
-  // Sunday). Each week's plan lives under its Monday key; past weeks are dropped.
+  // Sunday). Each week is 7 day slots under its Monday key (src/lib/plan.js).
   const thisWk = useMemo(() => weekInfo(0), []);
   const nextWk = useMemo(() => weekInfo(1), []);
-  const [plans, setPlans] = useState(() => {
-    const clean = v => (Array.isArray(v) ? v.filter(x => typeof x === "string").slice(0, MAX_DINNERS) : []);
-    const raw = lsRead(LS.plans, null);
-    const out = {};
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      for (const k of [thisWk.key, nextWk.key]) if (raw[k]) out[k] = clean(raw[k]);
-    } else {
-      out[thisWk.key] = clean(lsRead(LS.plan, [])); // first boot after the 2-week change
+  useEffect(() => { lsWrite(LS.mode, mode); }, [mode]);
+
+  // ── The plan document — server-owned (data/plan.json) so the phone and the
+  // laptop plan the SAME week, with a localStorage mirror for the aisle with no
+  // signal. Holds both weeks' day slots, the household servings default, the
+  // shop ticks and "need it anyway" keys per week, and the cooked flags.
+  //
+  // First boot on this model lifts the old per-device plan (a dense id list per
+  // week, one global servings number) into day slots and pushes it up when the
+  // server has nothing yet.
+  const legacyRef = useRef(false);
+  const [planDoc, setPlanDoc] = useState(() => {
+    const mirror = lsRead(LS.planDoc, null);
+    if (mirror && typeof mirror === "object") return sanitizePlanDoc(mirror, todayISO());
+    legacyRef.current = true;
+    const sd = Number(lsRead(LS.servings, DEFAULT_SERVINGS));
+    const servingsDefault = Number.isFinite(sd) && sd >= 1 ? Math.round(sd) : DEFAULT_SERVINGS;
+    let legacy = lsRead(LS.plans, null);
+    if (!legacy || typeof legacy !== "object" || Array.isArray(legacy)) {
+      const one = lsRead(LS.plan, []);
+      legacy = Array.isArray(one) && one.length ? { [thisWk.key]: one } : {};
     }
-    return out;
+    const cookedOld = lsRead(LS.cooked, []);
+    const cooked = {};
+    for (const k of Array.isArray(cookedOld) ? cookedOld : []) if (typeof k === "string") cooked[k] = {};
+    return sanitizePlanDoc({ servingsDefault, weeks: migrateLegacyPlans(legacy, servingsDefault), cooked }, todayISO());
   });
+  const planRef = useRef(planDoc);
+  const [planErr, setPlanErr] = useState(null);
+  // Every local change bumps the sequence; only the push carrying the LATEST
+  // change clears the dirty flag, so a slow early PUT can't mark a newer
+  // unsynced change as saved.
+  const planSeq = useRef(0);
+  const pushTimer = useRef(null);
+  const pushPlan = useCallback(() => {
+    clearTimeout(pushTimer.current);
+    pushTimer.current = setTimeout(() => {
+      const seq = planSeq.current;
+      const doc = planRef.current;
+      fetch("/api/plan", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(doc) })
+        .then(r => {
+          if (!r.ok) throw new Error(String(r.status));
+          if (seq === planSeq.current) lsWrite(LS.planDirty, false);
+          setPlanErr(null);
+        })
+        .catch(() => {
+          setPlanErr("Plan saved on this device — the server didn't answer 😖");
+          setTimeout(() => setPlanErr(null), 3500);
+        });
+    }, 350); // a burst of taps (servings ±, ticks) goes up as one write
+  }, []);
+  // The ONE way to change the plan: computes from the ref (never a stale
+  // render closure), mirrors locally, marks dirty, schedules the push.
+  const savePlan = useCallback(fn => {
+    const next = sanitizePlanDoc(fn(planRef.current), todayISO());
+    planRef.current = next;
+    planSeq.current += 1;
+    setPlanDoc(next);
+    lsWrite(LS.planDoc, next);
+    lsWrite(LS.planDirty, true);
+    pushPlan();
+  }, [pushPlan]);
+  // Pull: server wins — unless this device holds a change the server never
+  // confirmed (then that change goes up instead of being overwritten).
+  const pullPlan = useCallback(() => {
+    return API_GET("/api/plan").then(d => {
+      const local = planRef.current;
+      const hasDays = doc => Object.values(doc?.weeks || {}).some(w => Array.isArray(w) && w.some(Boolean));
+      if (lsRead(LS.planDirty, false) || (legacyRef.current && !hasDays(d) && hasDays(local))) {
+        legacyRef.current = false;
+        planSeq.current += 1;
+        lsWrite(LS.planDirty, true);
+        pushPlan();
+        return;
+      }
+      legacyRef.current = false;
+      const next = sanitizePlanDoc(d, todayISO());
+      planRef.current = next;
+      setPlanDoc(next);
+      lsWrite(LS.planDoc, next);
+    }).catch(() => {}); // offline: keep the mirror
+  }, [pushPlan]);
+
   // Sunday is shopping day for next week — open there; any other day, this week.
   const [weekOffset, setWeekOffset] = useState(() => (thisWk.todayIdx === 6 ? 1 : 0));
   const viewWk = weekOffset === 1 ? nextWk : thisWk;
-  const selected = useMemo(() => plans[viewWk.key] || [], [plans, viewWk.key]);
-  const thisPlan = useMemo(() => plans[thisWk.key] || [], [plans, thisWk.key]);
-  const setSelected = useCallback(upd => {
-    setPlans(prev => {
-      const cur = prev[viewWk.key] || [];
+  const servingsDefault = planDoc.servingsDefault || DEFAULT_SERVINGS;
+  const week = useMemo(() => sanitizeWeek(planDoc.weeks[viewWk.key], servingsDefault), [planDoc, viewWk.key, servingsDefault]);
+  const thisWeek = useMemo(() => sanitizeWeek(planDoc.weeks[thisWk.key], servingsDefault), [planDoc, thisWk.key, servingsDefault]);
+  const weekCooks = useMemo(() => cookServings(week), [week]);
+  const thisCooks = useMemo(() => cookServings(thisWeek), [thisWeek]);
+  const plannedCount = week.filter(Boolean).length;
+  // Change one week's slots (defaults to the viewed week).
+  const updateWeek = useCallback((fn, key = viewWk.key) => {
+    savePlan(d => ({ ...d, weeks: { ...d.weeks, [key]: fn(sanitizeWeek(d.weeks[key], d.servingsDefault)) } }));
+  }, [savePlan, viewWk.key]);
+  const setServingsDefault = useCallback(n => {
+    savePlan(d => ({ ...d, servingsDefault: Math.max(1, Math.min(MAX_SERVINGS, n)) }));
+  }, [savePlan]);
+  // Shop ticks + "need it anyway" keys are per WEEK, so last week's ticks never
+  // pre-tick this week's identical line.
+  const aisleChecked = useMemo(() => new Set(planDoc.checked[viewWk.key] || []), [planDoc, viewWk.key]);
+  const setAisleChecked = useCallback(upd => {
+    savePlan(d => {
+      const cur = new Set(d.checked[viewWk.key] || []);
       const next = typeof upd === "function" ? upd(cur) : upd;
-      return next === cur ? prev : { ...prev, [viewWk.key]: next };
+      return { ...d, checked: { ...d.checked, [viewWk.key]: [...next] } };
     });
-  }, [viewWk.key]);
-  const [servings, setServings] = useState(() => {
-    const v = Number(lsRead(LS.servings, 2));
-    return Number.isFinite(v) && v >= 1 && v <= 12 ? Math.round(v) : 2;
-  });
-  const [aisleChecked, setAisleChecked] = useState(() => {
-    const v = lsRead(LS.checked, []);
-    return new Set(Array.isArray(v) ? v.filter(x => typeof x === "string") : []);
-  });
-  useEffect(() => { lsWrite(LS.mode, mode); }, [mode]);
-  useEffect(() => { lsWrite(LS.plans, plans); }, [plans]);
-  useEffect(() => { lsWrite(LS.servings, servings); }, [servings]);
-  useEffect(() => { lsWrite(LS.checked, [...aisleChecked]); }, [aisleChecked]);
+  }, [savePlan, viewWk.key]);
+  const forcedKeys = useMemo(() => new Set(planDoc.forced[viewWk.key] || []), [planDoc, viewWk.key]);
+  const toggleForced = useCallback(key => {
+    savePlan(d => {
+      const cur = new Set(d.forced[viewWk.key] || []);
+      cur.has(key) ? cur.delete(key) : cur.add(key);
+      return { ...d, forced: { ...d.forced, [viewWk.key]: [...cur] } };
+    });
+  }, [savePlan, viewWk.key]);
 
   // ── Pantry — the home stock, server-owned (data/pantry.json) with a
   // localStorage MIRROR. The mirror is what makes the aisle safe: if the tunnel
@@ -579,28 +862,42 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   });
   const [pantryErr, setPantryErr] = useState(null);
   const [showPantry, setShowPantry] = useState(false);
-  // Week slots already drawn down ("cooked it"), so a dish can never be
-  // deducted twice — and can be undone if you tap it by accident. Keyed
-  // "<slot>:<recipeId>", not by slot alone: reshuffling the week must not leave
-  // a stale "already cooked" flag sitting on whatever lands in that day.
-  const [cookedSlots, setCookedSlots] = useState(() => {
-    const v = lsRead(LS.cooked, []);
-    return new Set(Array.isArray(v) ? v.filter(x => typeof x === "string") : []);
+  // ── Cooked history (data/history.json) — what was made and when. Feeds the
+  // "last cooked" lines, the recently-cooked strip and Surprise me.
+  const [history, setHistory] = useState(() => {
+    const v = lsRead(LS.history, []);
+    return Array.isArray(v) ? v : [];
   });
-  useEffect(() => { lsWrite(LS.cooked, [...cookedSlots]); }, [cookedSlots]);
+  const loadHistory = useCallback(() => {
+    return API_GET("/api/history")
+      .then(d => { if (Array.isArray(d?.items)) { setHistory(d.items); lsWrite(LS.history, d.items); } })
+      .catch(() => {});
+  }, []);
+  const lastCooked = useMemo(() => {
+    const m = new Map();
+    for (const h of history) {
+      const cur = m.get(h.recipeId);
+      if (!cur) m.set(h.recipeId, { date: h.date, count: 1 });
+      else { cur.count += 1; if (h.date > cur.date) cur.date = h.date; }
+    }
+    return m;
+  }, [history]);
 
-  useEffect(() => {
-    let alive = true;
-    API_GET("/api/pantry")
-      .then(d => { if (alive && Array.isArray(d?.items)) { setPantry(d.items); lsWrite(LS.pantry, d.items); } })
+  const pantryRef = useRef(pantry);
+  const loadPantry = useCallback(() => {
+    return API_GET("/api/pantry")
+      .then(d => { if (Array.isArray(d?.items)) { pantryRef.current = d.items; setPantry(d.items); lsWrite(LS.pantry, d.items); } })
       .catch(() => {}); // offline: keep the mirror we booted with
-    return () => { alive = false; };
   }, []);
 
   // Optimistic write-through: state + mirror first (the UI must never wait on
   // the tunnel), then the server. On failure the local truth stands and you get
   // told, instead of a silent rollback that loses what you just put away.
-  const savePantry = useCallback(next => {
+  // Takes the next list or an updater fn(current) — the updater reads a ref, so
+  // several changes in one tick (throw out every stale line) all land.
+  const savePantry = useCallback(upd => {
+    const next = typeof upd === "function" ? upd(pantryRef.current) : upd;
+    pantryRef.current = next;
     setPantry(next);
     lsWrite(LS.pantry, next);
     fetch("/api/pantry", {
@@ -625,15 +922,17 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   });
   const [shoppingErr, setShoppingErr] = useState(null);
 
-  useEffect(() => {
-    let alive = true;
-    API_GET("/api/shopping")
-      .then(d => { if (alive && Array.isArray(d?.items)) { setShopping(d.items); lsWrite(LS.shopping, d.items); } })
+  const shoppingRef = useRef(shopping);
+  const loadShopping = useCallback(() => {
+    return API_GET("/api/shopping")
+      .then(d => { if (Array.isArray(d?.items)) { shoppingRef.current = d.items; setShopping(d.items); lsWrite(LS.shopping, d.items); } })
       .catch(() => {}); // offline: keep the mirror we booted with
-    return () => { alive = false; };
   }, []);
 
-  const saveShopping = useCallback(next => {
+  // Same ref-based updater contract as savePantry.
+  const saveShopping = useCallback(upd => {
+    const next = typeof upd === "function" ? upd(shoppingRef.current) : upd;
+    shoppingRef.current = next;
     setShopping(next);
     lsWrite(LS.shopping, next);
     fetch("/api/shopping", {
@@ -650,8 +949,19 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }, []);
 
   const removeManualLine = useCallback((name, unit) => {
-    saveShopping(removeShoppingLine(shopping, name, unit));
-  }, [shopping, saveShopping]);
+    saveShopping(cur => removeShoppingLine(cur, name, unit));
+  }, [saveShopping]);
+
+  // Load everything server-owned on mount, and again whenever the app comes
+  // back to the foreground — that is how the laptop's Sunday planning shows up
+  // on the phone that was already open in a pocket.
+  useEffect(() => {
+    const all = () => { pullPlan(); loadPantry(); loadShopping(); loadHistory(); };
+    all();
+    const onVis = () => { if (document.visibilityState === "visible") all(); };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [pullPlan, loadPantry, loadShopping, loadHistory]);
 
   // ── Desktop desk — ONE JS breakpoint. Below it the phone shell renders
   // exactly as before; above it the same pieces rearrange into three columns.
@@ -669,7 +979,16 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   useEffect(() => { lsWrite(LS.deskSide, deskSide); }, [deskSide]);
 
   // ── Session state (not persisted)
-  const [detail, setDetail]     = useState(null);  // recipe open in the card sheet
+  // The recipe sheet: which recipe, and — when opened from a day card — which
+  // day of which week it sits on (then the sheet edits THAT day: servings, move,
+  // leftovers, remove). day null = opened from the library.
+  const [detailCtx, setDetailCtx] = useState(null); // { id, day, weekKey }
+  const openRecipe = useCallback((id, day = null) => setDetailCtx({ id, day, weekKey: viewWk.key }), [viewWk.key]);
+  // Library "pick for a day" mode: tapping an empty day sends you to the library
+  // with that day waiting; the next + lands there.
+  const [pickDay, setPickDay]   = useState(null);
+  const [favOnly, setFavOnly]   = useState(false); // ★ favourites filter
+  const [sortBy, setSortBy]     = useState("az");  // az | quick | stale | new
   const [showRoute, setShowRoute] = useState(false); // floorplan sheet open?
   const [tag, setTag]           = useState("all"); // library filter (recipe tags)
   const [cat, setCat]           = useState("all"); // main-ingredient filter
@@ -677,7 +996,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [timeMax, setTimeMax]   = useState(null);  // time bucket (minutes, null = Alles)
   const [removedIds, setRemovedIds] = useState(() => new Set()); // soft-removed (optimistic)
   const [removeNote, setRemoveNote] = useState(null); // gentle failure toast
-  const [heroIdx, setHeroIdx]   = useState(null);  // pinned "vanavond" slot; null = auto
+  const [undoRemove, setUndoRemove] = useState(null); // {id,title} just removed from the library
+  const [cookDay, setCookDay]   = useState(null);  // pinned cook-mode day (this week); null = auto
   // ── Add-a-recipe sheet (URL *or* photo; works phone + desk; shared renderer)
   const [addOpen, setAddOpen] = useState(false);   // add sheet open?
   const [addUrl, setAddUrl]   = useState("");      // the pasted recipe link
@@ -745,21 +1065,24 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Each mode is its own page — start it at the top.
   useEffect(() => { if (mainRef.current) mainRef.current.scrollTop = 0; }, [mode]);
 
-  // Prune persisted plan entries whose recipe no longer exists — but ONLY against
-  // the real corpus. The 2-recipe offline fallback would false-positive and wipe
-  // a valid saved plan, so an offline boot keeps the plan untouched.
+  // Prune day slots whose recipe no longer exists — but ONLY against the real
+  // corpus. The 2-recipe offline fallback would false-positive and wipe a valid
+  // saved plan, so an offline boot keeps the plan untouched.
   useEffect(() => {
     if (!loaded || source === "offline" || !recipes.length) return;
-    setPlans(prev => {
-      let changed = false;
-      const out = {};
-      for (const [k, list] of Object.entries(prev)) {
-        out[k] = list.filter(id => recipes.some(r => r.id === id));
-        if (out[k].length !== list.length) changed = true;
+    const ids = new Set(recipes.map(r => r.id));
+    const stale = Object.values(planRef.current.weeks).some(w => w.some(s => s && !ids.has(s.id)));
+    if (!stale) return;
+    savePlan(d => {
+      const weeks = {};
+      for (const [k, w] of Object.entries(d.weeks)) {
+        let next = sanitizeWeek(w, d.servingsDefault);
+        next.forEach((s, i) => { if (s && !ids.has(s.id)) next = clearDay(next, i); });
+        weeks[k] = next;
       }
-      return changed ? out : prev;
+      return { ...d, weeks };
     });
-  }, [loaded, source, recipes]);
+  }, [loaded, source, recipes, savePlan]);
 
   const byId = useCallback(id => recipes.find(r => r.id === id), [recipes]);
 
@@ -777,17 +1100,19 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return ["all", ...[...s].sort()];
   }, [recipes]);
 
-  // Visible library list: not removed → category → tag → keyword → time (all AND).
+  // Visible library list: not removed → ★ → category → tag → keyword → time
+  // (all AND), then sorted. Search ignores accents ("creme" finds "crème").
   const shown = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return recipes.filter(r => {
+    const q = fold(search.trim());
+    const list = recipes.filter(r => {
       if (removedIds.has(r.id)) return false;
+      if (favOnly && !r.favorite) return false;
       if (cat !== "all" && catById.get(r.id) !== cat) return false;
       if (tag !== "all" && !(r.tags || []).includes(tag)) return false;
       if (q) {
-        const hay = [r.title, r.subtitle, r.cuisine, ...(r.tags || []), ...((r.ingredients || []).map(i => i.name))]
-          .filter(Boolean).join(" ").toLowerCase();
-        if (!hay.includes(q)) return false;
+        const hay = fold([r.title, r.subtitle, r.cuisine, ...(r.tags || []), ...((r.ingredients || []).map(i => i.name))]
+          .filter(Boolean).join(" "));
+        if (!q.split(/\s+/).every(w => hay.includes(w))) return false;
       }
       if (timeMax != null) {
         const t = Number(r.totalTime);
@@ -795,33 +1120,61 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       }
       return true;
     });
-  }, [recipes, removedIds, cat, catById, tag, search, timeMax]);
+    const timeOf = r => Number(r.totalTime) || Number(r.prepTime) || 999;
+    const lastOf = r => lastCooked.get(r.id)?.date || "";
+    const cmp = {
+      az:    (a, b) => String(a.title).localeCompare(String(b.title), "nl"),
+      quick: (a, b) => timeOf(a) - timeOf(b) || String(a.title).localeCompare(String(b.title), "nl"),
+      // never-cooked first, then longest ago — "what haven't we had in a while?"
+      stale: (a, b) => lastOf(a).localeCompare(lastOf(b)) || String(a.title).localeCompare(String(b.title), "nl"),
+      new:   (a, b) => String(b.addedDate || "").localeCompare(String(a.addedDate || "")),
+    }[sortBy] || (() => 0);
+    return list.sort(cmp);
+  }, [recipes, removedIds, favOnly, cat, catById, tag, search, timeMax, sortBy, lastCooked]);
 
-  // The weekly plan is a LIST, not a set — the same dish may fill several
-  // compartments (cook the same dinner two days). Order = pick order = day slot.
-  const countOf = useCallback(id => selected.filter(x => x === id).length, [selected]);
+  // Days of the viewed week a recipe sits on (the library's "TUE·WED" pill).
+  const daysOf = useCallback(id => week.map((s, i) => (s && s.id === id ? i : -1)).filter(i => i >= 0), [week]);
+  const countOf = useCallback(id => daysOf(id).length, [daysOf]);
 
-  function addToPlan(id) {
-    setSelected(prev => (prev.length >= MAX_DINNERS ? prev : [...prev, id])); // cap at 5 dinners
+  const flash = useCallback((msg, ms = 3000) => {
+    setAddNote(msg);
+    setTimeout(() => setAddNote(n => (n === msg ? null : n)), ms);
+  }, []);
+
+  // Put a dish on a day of the viewed week. `day` null = the next free day
+  // (from today onward on this week, else from Monday). Replaces what was there.
+  function placeOnDay(id, day = null, servings = null) {
+    const from = weekOffset === 0 ? thisWk.todayIdx : 0;
+    const d = day != null ? day : firstEmptyDay(week, from);
+    if (d < 0) { flash("The week is full — clear a day first 🍱"); return -1; }
+    updateWeek(w => setDay(w, d, { id, servings: servings || servingsDefault }));
+    return d;
   }
-  // Remove ONE instance — the exact compartment (by index) or the last-added of an id.
-  function removeAt(index) {
-    setSelected(prev => prev.filter((_, i) => i !== index));
+  function addToPlan(id) {
+    const d = placeOnDay(id, pickDay);
+    if (d >= 0) {
+      const r = byId(id);
+      flash(`${r ? `"${r.title}"` : "Dish"} → ${DAY_ABBR[d]} 🍱`, 2200);
+      if (pickDay != null) { setPickDay(null); if (!wide) setMode("plan"); }
+    }
+  }
+  function removeAt(day) {
+    updateWeek(w => clearDay(w, day));
   }
   function removeOneOf(id) {
-    setSelected(prev => {
-      const i = prev.lastIndexOf(id);
-      return i === -1 ? prev : prev.filter((_, k) => k !== i);
-    });
+    const days = daysOf(id);
+    if (days.length) removeAt(days[days.length - 1]);
   }
 
-  // ── Week randomizer — "surprise me" ─────────────────────────────────────────
-  // Fills the whole week (MON–SUN) with SIX random distinct recipes: five days
-  // get their own dish, and TUESDAY's dish is repeated WEDNESDAY (cook once, eat
-  // twice). That is 6 recipes over 7 dinners. Picks from the live library minus
-  // any card the user soft-removed. With fewer than six recipes available it
-  // fills leading days only (staying dense — no holes to break persistence) and
-  // still doubles TUE→WED whenever there are at least two dishes to work with.
+  // ── Surprise me — fill the EMPTY days ──────────────────────────────────────
+  // Days you planned stay put. Favourites are preferred, anything cooked in the
+  // last two weeks is skipped (unless the library runs dry), proteins spread out,
+  // and a fully empty week gets TUE cooking for WED too (src/lib/plan.js).
+  const recentIds = useMemo(() => {
+    const out = new Set();
+    for (const h of history) if (daysBetween(h.date, todayISO()) <= RECENT_DAYS) out.add(h.recipeId);
+    return out;
+  }, [history]);
   const shuffleWeek = useCallback(() => {
     const pool = recipes.filter(r => !removedIds.has(r.id));
     if (pool.length === 0) {
@@ -829,23 +1182,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       setTimeout(() => setRemoveNote(null), 3500);
       return;
     }
-    // Fisher–Yates over a copy, then take up to six distinct recipes.
-    const bag = pool.slice();
-    for (let i = bag.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [bag[i], bag[j]] = [bag[j], bag[i]];
-    }
-    const pick = bag.slice(0, 6).map(r => r.id);
-    // Lay the picks across the seven day slots (DI==WO). Stop as soon as a slot
-    // would need a recipe we don't have, so the plan array never holds a hole.
-    const week = [];
-    for (const idx of RANDOM_DAY_PICKS) {
-      if (pick[idx] == null) break;
-      week.push(pick[idx]);
-    }
-    setSelected(week);
-    setHeroIdx(null); // let "tonight" resolve to today again
-  }, [recipes, removedIds, setSelected]);
+    if (week.every(Boolean)) { flash("Every day is planned — clear a day and I'll fill it 🎲"); return; }
+    const favorites = new Set(pool.filter(r => r.favorite).map(r => r.id));
+    updateWeek(w => surpriseWeek({ week: w, pool, favorites, recentIds, catOf: id => catById.get(id) || "veg",
+      servings: servingsDefault }));
+    setCookDay(null); // let cook mode resolve to today again
+  }, [recipes, removedIds, week, recentIds, catById, servingsDefault, updateWeek, flash]);
 
   // Soft-remove a recipe card: optimistic drop, POST to persist (keep:false on its
   // corpus file), restore + a gentle note if the request fails.
@@ -854,10 +1196,29 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     try {
       const res = await fetch(`/api/recipes/${encodeURIComponent(r.id)}/remove`, { method: "POST" });
       if (!res.ok) throw new Error(String(res.status));
+      // A × next to the ＋ is easy to hit by accident — give it a way back.
+      setUndoRemove({ id: r.id, title: r.title });
+      setTimeout(() => setUndoRemove(u => (u && u.id === r.id ? null : u)), 7000);
     } catch {
       setRemovedIds(prev => { const n = new Set(prev); n.delete(r.id); return n; });
       setRemoveNote(`Couldn't remove "${r.title}" — card put back.`);
       setTimeout(() => setRemoveNote(null), 3500);
+    }
+  }
+
+  async function handleUndoRemove() {
+    const u = undoRemove;
+    if (!u) return;
+    setUndoRemove(null);
+    try {
+      const res = await fetch(`/api/recipes/${encodeURIComponent(u.id)}`, {
+        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keep: true }),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      setRemovedIds(prev => { const n = new Set(prev); n.delete(u.id); return n; });
+      flash(`"${u.title}" is back 🍱`, 2200);
+    } catch {
+      flash("Couldn't bring it back 😖");
     }
   }
 
@@ -870,7 +1231,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const handleSaveIngredients = useCallback(async (id, ingredients) => {
     const prev = (recipes.find(r => r.id === id) || {}).ingredients || [];
     setRecipes(rs => rs.map(r => (r.id === id ? { ...r, ingredients } : r)));
-    setDetail(d => (d && d.id === id ? { ...d, ingredients } : d));
     try {
       const res = await fetch(`/api/recipes/${encodeURIComponent(id)}/ingredients`, {
         method: "PUT",
@@ -880,7 +1240,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       if (!res.ok) throw new Error(String(res.status));
     } catch (e) {
       setRecipes(rs => rs.map(r => (r.id === id ? { ...r, ingredients: prev } : r)));
-      setDetail(d => (d && d.id === id ? { ...d, ingredients: prev } : d));
       throw e;
     }
   }, [recipes]);
@@ -894,7 +1253,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const handleSaveRecipe = useCallback(async (id, patch) => {
     const prev = recipes.find(r => r.id === id) || null;
     setRecipes(rs => rs.map(r => (r.id === id ? { ...r, ...patch } : r)));
-    setDetail(d => (d && d.id === id ? { ...d, ...patch } : d));
     try {
       const res = await fetch(`/api/recipes/${encodeURIComponent(id)}`, {
         method: "PUT",
@@ -905,16 +1263,19 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       const data = await res.json().catch(() => ({}));
       if (data && data.recipe) {
         setRecipes(rs => rs.map(r => (r.id === id ? data.recipe : r)));
-        setDetail(d => (d && d.id === id ? data.recipe : d));
       }
     } catch (e) {
       if (prev) {
         setRecipes(rs => rs.map(r => (r.id === id ? prev : r)));
-        setDetail(d => (d && d.id === id ? prev : d));
       }
       throw e;
     }
   }, [recipes]);
+
+  // ★ — a favourite is preferred by Surprise me and has its own filter.
+  const toggleFavorite = useCallback(r => {
+    handleSaveRecipe(r.id, { favorite: !r.favorite }).catch(() => flash("Couldn't save the ★ — try again 😖"));
+  }, [handleSaveRecipe, flash]);
 
   // Add a recipe from a pasted URL: POST to the server (schema.org JSON-LD →
   // corpus JSON), then splice the normalized recipe straight into the library so
@@ -1052,61 +1413,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }
 
   // ── Aggregated shopping list ──────────────────────────────────────────────
-  // For every selected recipe, scale each ingredient by servings/recipe.servings,
-  // then dedupe by name+unit (unit-aware). Different units for the same name stay
-  // as separate lines. Sorted alphabetically by name.
-  const shoppingList = useMemo(() => {
-    const acc = new Map();
-    selected.forEach((id, slot) => {
-      const r = byId(id);
-      if (!r) return;
-      const scale = servings / (r.servings || servings || 1);
-      for (const ing of r.ingredients || []) {
-        const name = (ing.name || "").trim();
-        const unit = (ing.unit || "").trim();
-        if (!name) continue;
-        const key = `${name.toLowerCase()}__${unit.toLowerCase()}`;
-        const add = (Number(ing.qty) || 0) * scale;
-        if (acc.has(key)) {
-          const cur = acc.get(key);
-          cur.qty += add;
-          cur.from += 1;
-          if (!cur.days.includes(slot)) cur.days.push(slot); // which week-menu day needs it
-        } else {
-          acc.set(key, { name, unit, qty: add, from: 1, days: [slot] });
-        }
-      }
-    });
-    // Manual extras — things no recipe asked for (toothpaste, coffee). Merged on
-    // the SAME key as the recipe loop, so a hand-added "koffie" and a recipe that
-    // also needs koffie collapse to one line. qty stays null for "just grab some";
-    // `manual` marks the row so SHOP can offer a remove ✕ and put-away can clear it.
-    for (const it of shopping || []) {
-      const name = String(it?.name ?? "").trim();
-      if (!name) continue;
-      const unit = String(it?.unit ?? "").trim();
-      const key = shopKey(name, unit);
-      const n = Number(it?.qty);
-      const qty = it?.qty == null || !Number.isFinite(n) ? null : n;
-      const cur = acc.get(key);
-      if (cur) {
-        if (qty != null && cur.qty != null) cur.qty += qty; // a recipe also needs it
-      } else {
-        acc.set(key, { name, unit, qty, from: 0, days: [], manual: true });
-      }
-    }
-    // Sorted with the Dutch collator: the NAMES are ingredient data from the
-    // corpus, not interface copy, so they keep their own language's ordering.
-    return [...acc.values()].sort((a, b) => a.name.localeCompare(b.name, "nl"));
-  }, [selected, servings, byId, shopping]);
+  // Every planned day scaled to the servings it COOKS (its own + the leftover
+  // days it feeds), merged per ingredient in canonical units (g/kg → g, ml/l →
+  // ml, stuks → stuk), plus the hand-added extras on the same key. See
+  // src/lib/shopping.js. Leftover days add nothing — they were cooked earlier.
+  const shoppingList = useMemo(() => buildWeekList(week, byId, shopping), [week, byId, shopping]);
 
   // ── The week list, minus the cupboard ─────────────────────────────────────
   // Everything downstream of here shops the SHORTFALL, not the recipe total:
   // `toBuy` rows carry qty = what's still missing (plus want/have for the
   // detail line), `covered` is the reuse pile — last week's leftovers and the
   // standing spice rack, listed so the saving is visible rather than silent.
+  // A "need it anyway" key skips the pantry and is bought in full.
   const today = useMemo(() => todayISO(), []);
-  const { toBuy, covered } = useMemo(() => planShopping(shoppingList, pantry), [shoppingList, pantry]);
+  const { toBuy, covered } = useMemo(() => planShopping(shoppingList, pantry, forcedKeys), [shoppingList, pantry, forcedKeys]);
   const pantryBy = useMemo(() => pantryIndex(pantry), [pantry]);
 
   // Walk-ordered route over what still has to be BOUGHT — powers the SHOP
@@ -1114,7 +1434,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const route = useMemo(() => buildRoute(toBuy, STORE), [toBuy]);
   const toggleAisle = useCallback(key => {
     setAisleChecked(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
-  }, []);
+  }, [setAisleChecked]);
   const checkedCount = useMemo(
     () => toBuy.filter(it => aisleChecked.has(keyOf(it))).length,
     [toBuy, aisleChecked]
@@ -1127,53 +1447,100 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [putAwayItems, setPutAwayItems] = useState(null);
   const confirmPutAway = useCallback((lines) => {
     if (!lines || !lines.length) return;
-    savePantry(addStock(pantry, lines, today));
+    savePantry(cur => addStock(cur, lines, today));
     const manualKeys = new Set(lines.filter(l => l.manual).map(l => shopKey(l.name, l.unit)));
-    if (manualKeys.size) saveShopping(shopping.filter(it => !manualKeys.has(shopKey(it.name, it.unit))));
-    setAisleChecked(new Set());
+    if (manualKeys.size) saveShopping(cur => cur.filter(it => !manualKeys.has(shopKey(it.name, it.unit))));
+    const done = new Set(lines.map(l => l.key).filter(Boolean));
+    setAisleChecked(prev => new Set([...prev].filter(k => !done.has(k))));
     setPutAwayItems(null);
-  }, [pantry, today, savePantry, shopping, saveShopping]);
+  }, [today, savePantry, saveShopping, setAisleChecked]);
 
-  // Week frame (MON..SUN of the current week) + the "tonight" hero slot.
-  // Slot i of the plan = weekday i (MON..SUN); hero = today's slot if filled,
-  // else the first filled slot; "Switch recipe" pins the next one.
-  // The cook hero ALWAYS reads this week; plan + shop follow the viewed week.
+  // Share the open part of the list as plain text (WhatsApp, Notes, a partner
+  // doing the shop). Native share sheet on the phone, clipboard elsewhere.
+  const shareList = useCallback(async () => {
+    const text = shareText(route.stops, `🛒 Week ${viewWk.week} — Jumbo Gent`, it => aisleChecked.has(keyOf(it)));
+    try {
+      if (navigator.share) { await navigator.share({ title: "Shopping list", text }); return; }
+      await navigator.clipboard.writeText(text);
+      flash("List copied — paste it anywhere 📋");
+    } catch (e) {
+      if (e && e.name === "AbortError") return; // closed the share sheet
+      try { await navigator.clipboard.writeText(text); flash("List copied — paste it anywhere 📋"); }
+      catch { flash("Couldn't share the list 😖"); }
+    }
+  }, [route, viewWk.week, aisleChecked, flash]);
+
+  // Week frame + cook mode's day. Cook mode ALWAYS reads this week; plan + shop
+  // follow the viewed week. Auto day = today if something is planned, else the
+  // next planned day, else the first; the day chips pin another.
   const { todayIdx, days: weekDays, week: weekNr } = viewWk;
   const thisDays = thisWk.days;
-  const autoHero = thisPlan[todayIdx] != null ? todayIdx : (thisPlan.length ? 0 : -1);
-  const hIdx = heroIdx != null && heroIdx < thisPlan.length ? heroIdx : autoHero;
-  const heroRecipe = hIdx >= 0 ? byId(thisPlan[hIdx]) : null;
+  const autoCookDay = (() => {
+    const t = thisWk.todayIdx;
+    if (thisWeek[t]) return t;
+    for (let i = t + 1; i < DAYS; i++) if (thisWeek[i]) return i;
+    return thisWeek.findIndex(Boolean);
+  })();
+  const hIdx = cookDay != null && thisWeek[cookDay] ? cookDay : autoCookDay;
+  const heroSlot = hIdx >= 0 ? thisWeek[hIdx] : null;
+  const heroRecipe = heroSlot ? byId(heroSlot.id) : null;
   const heroT = heroRecipe ? cookTiming(heroRecipe) : null;
+  const heroSrc = hIdx >= 0 ? leftoverSource(thisWeek, hIdx) : -1;      // ≥0: this day eats leftovers
+  const heroServ = hIdx >= 0 ? (heroSrc >= 0 ? heroSlot.servings : thisCooks[hIdx]) : 0;
+  const heroFeeds = hIdx >= 0 && heroSrc < 0 ? feedsDays(thisWeek, hIdx) : [];
 
-  // "Cooked it" — draw tonight's dish out of the stock, once. The slot is
-  // remembered so the same dinner can't be deducted twice, and tapping again
-  // puts the ingredients back (a mis-tap at the stove must be undoable).
+  // "Cooked it" — draw the dish out of the stock, once, and log it in the
+  // history. The day is remembered so the same dinner can't be deducted twice,
+  // and tapping again puts the ingredients back and drops the history entry (a
+  // mis-tap at the stove must be undoable).
   const cookKey = heroRecipe && hIdx >= 0 ? `${thisWk.key}:${hIdx}:${heroRecipe.id}` : null;
-  const heroCooked = !!cookKey && cookedSlots.has(cookKey);
-  function toggleCooked() {
-    if (!cookKey) return;
-    const lines = recipeLines(heroRecipe, servings);
-    savePantry(heroCooked ? addStock(pantry, lines, today) : takeStock(pantry, lines));
-    setCookedSlots(prev => {
-      const n = new Set(prev);
-      heroCooked ? n.delete(cookKey) : n.add(cookKey);
-      return n;
-    });
+  const heroCooked = !!cookKey && !!planDoc.cooked[cookKey];
+  async function toggleCooked() {
+    if (!cookKey || heroSrc >= 0) return;
+    const lines = recipeLines(heroRecipe, heroServ);
+    if (heroCooked) {
+      const hid = planDoc.cooked[cookKey]?.historyId;
+      const back = planDoc.cooked[cookKey]?.taken || [];
+      if (back.length) savePantry(cur => addStock(cur, back, today));
+      savePlan(d => { const c = { ...d.cooked }; delete c[cookKey]; return { ...d, cooked: c }; });
+      if (hid) {
+        setHistory(h => h.filter(x => x.id !== hid));
+        fetch(`/api/history/${encodeURIComponent(hid)}`, { method: "DELETE" }).catch(() => {});
+      }
+      return;
+    }
+    const taken = stockTaken(pantryRef.current, lines);
+    savePantry(cur => takeStock(cur, lines));
+    savePlan(d => ({ ...d, cooked: { ...d.cooked, [cookKey]: { taken } } }));
+    try {
+      const res = await fetch("/api/history", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ recipeId: heroRecipe.id, title: heroRecipe.title, date: todayISO(), servings: heroServ }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.item) {
+        setHistory(h => [data.item, ...h]);
+        savePlan(d => (d.cooked[cookKey] ? { ...d, cooked: { ...d.cooked, [cookKey]: { ...d.cooked[cookKey], historyId: data.item.id } } } : d));
+      }
+    } catch { /* the pantry + flag already moved; history is the nice-to-have */ }
   }
 
-  // Aggregate week stats for the PLAN summary (times + protein balance).
+  // Aggregate week stats for the PLAN summary (times + protein balance). Cook
+  // time counts cook days only — a leftover day is a reheat.
   const weekStats = useMemo(() => {
-    let total = 0, active = 0;
+    let total = 0, active = 0, cookDays = 0;
     const cats = { meat: 0, chicken: 0, fish: 0, veg: 0 };
-    for (const id of selected) {
-      const r = byId(id);
-      if (!r) continue;
+    week.forEach((s, i) => {
+      if (!s) return;
+      const r = byId(s.id);
+      if (!r) return;
+      cats[catById.get(s.id) || "veg"] += 1;
+      if (!weekCooks[i]) return;
       const t = cookTiming(r);
-      total += t.total; active += t.active;
-      cats[catById.get(id) || "veg"] += 1;
-    }
-    return { total, active, cats };
-  }, [selected, byId, catById]);
+      total += t.total; active += t.active; cookDays += 1;
+    });
+    return { total, active, cats, cookDays };
+  }, [week, weekCooks, byId, catById]);
 
   // Jump to the library. On the phone the library is its OWN mode tab now, so
   // just switch to it; on the desk it's an always-visible column, so scroll it in.
@@ -1214,6 +1581,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // tonight shortcut → 火 COOK (on the desk it also flips the side panel)
   function renderTonight() {
     if (!heroRecipe || !heroT) return null;
+    const isToday = hIdx === thisWk.todayIdx;
     return (
           <button className="kg-ich-btn" onClick={() => { setMode("cook"); setDeskSide("cook"); }}
             style={{ display: "flex", alignItems: "center", gap: 12, textAlign: "left", width: "100%",
@@ -1221,7 +1589,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <span style={{ fontSize: 27, flexShrink: 0 }}>{cuisineOf(heroRecipe.cuisine).emoji}</span>
             <span style={{ flex: 1, minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.24em", color: SAKURA_DP }}>
-                今夜 · TONIGHT
+                {isToday ? "今夜 · TONIGHT" : `次 · NEXT UP · ${DAY_ABBR[hIdx]}`}{heroSrc >= 0 ? " · LEFTOVERS" : ""}
               </span>
               <span className="kg-ich-clamp1" style={{ display: "block", fontSize: 14.5, fontWeight: 800, color: INK, lineHeight: 1.35 }}>
                 {heroRecipe.title}
@@ -1229,7 +1597,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </span>
             <span style={{ flexShrink: 0, fontSize: 12.5, fontWeight: 800, color: "#fff", background: SAKURA,
               borderRadius: R_PILL, padding: "8px 13px", whiteSpace: "nowrap", boxShadow: "0 6px 14px rgba(242,109,139,.3)" }}>
-              🔥 Cook · {heroT.total}′
+              {heroSrc >= 0 ? "♻ Reheat" : `🔥 Cook · ${heroT.total}′`}
             </span>
           </button>
     );
@@ -1243,14 +1611,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         borderRadius: R_PILL, padding: 4, margin: "0 0 12px", boxShadow: SHADOW_SOFT }}>
         {opts.map(([o, label, wk]) => {
           const on = weekOffset === o;
-          const n = (plans[wk.key] || []).length;
+          const n = sanitizeWeek(planDoc.weeks[wk.key]).filter(Boolean).length;
           return (
             <button key={o} role="tab" aria-selected={on} className="kg-ich-btn"
-              onClick={() => { setWeekOffset(o); setHeroIdx(null); }}
+              onClick={() => { setWeekOffset(o); setPickDay(null); }}
               style={{ flex: 1, border: "none", borderRadius: R_PILL, minHeight: 38, padding: "7px 10px",
                 background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT,
                 fontSize: 13, fontWeight: 800 }}>
-              {label} · {fmtD(wk.days[0])}{n ? ` · ${n}/${MAX_DINNERS}` : ""}
+              {label} · {fmtD(wk.days[0])}{n ? ` · ${n}/${DAYS}` : ""}
             </button>
           );
         })}
@@ -1258,77 +1626,87 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
-  // week bento rail — 7 days; phone: snap-scroll strip, desk: vertical board
+  // Tap an empty day → the library opens with that day waiting.
+  function pickFor(i) {
+    setPickDay(i);
+    goPlanLibrary();
+  }
+
+  // week bento rail — 7 days; phone: snap-scroll strip, desk: vertical board.
+  // Every day is its own slot now: empty days stay empty, removing one never
+  // slides the rest of the week, and each dish carries its own servings.
   function renderWeekRail() {
+    const nextEmpty = firstEmptyDay(week, weekOffset === 0 ? todayIdx : 0);
+    const empties = week.filter(s => !s).length;
     return (
         <section>
           <SecTag k="献" label="Week menu" right={`WEEK ${weekNr} · ${fmtD(weekDays[0])} - ${fmtD(weekDays[6])}`} />
           {renderWeekSwitch()}
-          {/* week randomizer — fills MON–SUN with 6 recipes (Tuesday's dish carries over to Wednesday) */}
-          <button className="kg-ich-btn" onClick={shuffleWeek} disabled={!loaded || recipes.length === 0}
-            aria-label="Surprise me — fill the whole week with random recipes"
+          {/* Surprise me — fills only the EMPTY days; what you planned stays */}
+          <button className="kg-ich-btn" onClick={shuffleWeek} disabled={!loaded || recipes.length === 0 || empties === 0}
+            aria-label="Surprise me — fill the empty days with recipes"
             style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", textAlign: "left",
               marginBottom: 12, border: "none", borderRadius: R_LG, padding: "12px 15px",
               background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff",
-              boxShadow: "0 8px 18px rgba(214,91,120,.34)", cursor: (!loaded || recipes.length === 0) ? "not-allowed" : "pointer",
-              opacity: (!loaded || recipes.length === 0) ? 0.55 : 1 }}>
+              boxShadow: "0 8px 18px rgba(214,91,120,.34)", cursor: (!loaded || recipes.length === 0 || empties === 0) ? "not-allowed" : "pointer",
+              opacity: (!loaded || recipes.length === 0 || empties === 0) ? 0.55 : 1 }}>
             <span className="kg-ich-dice" aria-hidden="true" style={{ fontSize: 26, flexShrink: 0 }}>🎲</span>
             <span style={{ flex: 1, minWidth: 0 }}>
               <span style={{ display: "block", fontSize: 10.5, fontWeight: 800, letterSpacing: "0.22em", opacity: 0.9 }}>
                 お任せ · SURPRISE ME
               </span>
               <span style={{ display: "block", fontSize: 14.5, fontWeight: 800, lineHeight: 1.3 }}>
-                Fill my week — 6 recipes
+                {empties === DAYS ? "Fill my week" : empties ? `Fill the ${empties} empty ${empties === 1 ? "day" : "days"}` : "Week is full"}
               </span>
             </span>
             <span style={{ flexShrink: 0, fontSize: 10.5, fontWeight: 800, lineHeight: 1.35, textAlign: "right",
               background: "rgba(255,255,255,.22)", borderRadius: R_MD, padding: "6px 9px" }}>
-              TUE + WED<br />same dish
+              ★ first<br />no repeats
             </span>
           </button>
-          <div className="kg-ich-rail" role="list" aria-label={`Week menu with ${selected.length} of ${MAX_DINNERS} planned dinners`}>
+          <div className="kg-ich-rail" role="list" aria-label={`Week menu with ${plannedCount} of ${DAYS} days planned`}>
             {weekDays.map((d, i) => {
               const isToday = weekOffset === 0 && i === todayIdx;
+              const isPast = weekOffset === 0 && i < todayIdx;
               const dnum = String(d.getDate()).padStart(2, "0");
-              const dayHead = (
-                <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                  <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : undefined }}>
-                    {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
-                  </span>
-                  <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
-                </span>
-              );
-              const id = selected[i];
-              const r = id ? byId(id) : null;
+              const slot = week[i];
+              const r = slot ? byId(slot.id) : null;
               if (!r) {
-                const firstEmpty = i === selected.length; // the next slot to fill
+                const hint = pickDay === i ? "choosing…" : i === nextEmpty ? "pick a dish" : "free";
                 return (
-                  <button key={i} role="listitem" className="kg-ich-btn"
-                    onClick={goPlanLibrary}
-                    style={{ minHeight: 150, borderRadius: R_MD, border: `2px dashed ${firstEmpty ? SAKURA : G_LINE}`,
-                      background: "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
-                      color: firstEmpty ? SAKURA_DP : G_MUTED, textAlign: "left" }}>
-                    {dayHead}
+                  <button key={i} role="listitem" className="kg-ich-btn" onClick={() => pickFor(i)}
+                    aria-label={`${DAY_FULL[i]} — nothing planned, pick a dish`}
+                    style={{ minHeight: 150, borderRadius: R_MD,
+                      border: `2px dashed ${pickDay === i || i === nextEmpty ? SAKURA : G_LINE}`,
+                      background: pickDay === i ? "#FFF0F3" : "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
+                      color: i === nextEmpty || pickDay === i ? SAKURA_DP : G_MUTED, textAlign: "left", opacity: isPast ? 0.6 : 1 }}>
+                    <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : undefined }}>
+                        {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
+                      </span>
+                      <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
+                    </span>
                     <span style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, width: "100%" }}>
                       <span style={{ fontSize: 22, lineHeight: 1 }}>＋</span>
-                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{firstEmpty ? "pick a dish" : "empty"}</span>
+                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{hint}</span>
                     </span>
                   </button>
                 );
               }
-              const c = catById.get(id) || "veg";
+              const c = catById.get(slot.id) || "veg";
               const cz = cuisineOf(r.cuisine);
               const time = r.totalTime || r.prepTime;
-              // Wednesday serving Tuesday's dish again → leftovers (cook once, eat twice).
-              const isLeftover = i === LEFTOVER_TO && selected[LEFTOVER_FROM] === id;
+              const src = leftoverSource(week, i);
+              const feeds = src < 0 ? feedsDays(week, i) : [];
+              const cooked = weekOffset === 0 && !!planDoc.cooked[`${thisWk.key}:${i}:${slot.id}`];
               return (
-                <article key={i} role="listitem" className="kg-ich-day" onClick={() => setDetail(r)}
-                  style={{ position: "relative", minHeight: 150, background: CARD, borderRadius: R_MD, padding: "12px 12px 10px",
-                    display: "flex", flexDirection: "column", gap: 7, cursor: "pointer",
+                <article key={i} role="listitem" className="kg-ich-day" onClick={() => openRecipe(slot.id, i)}
+                  style={{ position: "relative", minHeight: 150, background: src >= 0 ? "#F3FAFB" : CARD, borderRadius: R_MD, padding: "12px 12px 10px",
+                    display: "flex", flexDirection: "column", gap: 7, cursor: "pointer", opacity: isPast && !cooked ? 0.75 : 1,
                     boxShadow: weekOffset === 0 && i === hIdx ? `0 0 0 3px ${SAKURA}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 20, color: "#C7A98F" }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? SAKURA_DP : INK_SOFT }}>
-                      {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
+                      {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}{cooked ? " ✓" : ""}
                     </span>
                     <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
                   </div>
@@ -1336,20 +1714,28 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     {cz.emoji} {r.title}
                   </div>
                   <div className="kg-ich-clamp" style={{ fontSize: 11.5, color: INK_SOFT, lineHeight: 1.5, flex: 1 }}>
-                    {(r.ingredients || []).slice(0, 3).map(x => (x.name || "").toLowerCase()).join(" · ")}
+                    {(r.ingredients || []).slice(0, 3).map(x => displayName(x.name || "").toLowerCase()).join(" · ")}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.14em", color: CAT_META[c].fg }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.1em", color: CAT_META[c].fg }}>
                     <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[c].bar, flexShrink: 0 }} />
-                    {CAT_META[c].label}{time ? ` · ${time}′` : ""}
+                    {CAT_META[c].label}{time && src < 0 ? ` · ${time}′` : ""}
+                    <span style={{ marginLeft: "auto", color: INK_SOFT, letterSpacing: "0.04em" }}>👥 {slot.servings}</span>
                   </div>
-                  {isLeftover && (
+                  {src >= 0 && (
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 4, alignSelf: "flex-start",
                       fontSize: 9.5, fontWeight: 800, letterSpacing: "0.1em", color: RAMUNE_DP,
                       background: "#E4F3F5", borderRadius: R_PILL, padding: "3px 8px" }}>
-                      ♻ LEFTOVERS FROM TUE
+                      ♻ LEFTOVERS FROM {DAY_ABBR[src]}
                     </span>
                   )}
-                  <button className="kg-ich-btn" aria-label={`Remove "${r.title}" from the week menu`}
+                  {feeds.length > 0 && (
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4, alignSelf: "flex-start",
+                      fontSize: 9.5, fontWeight: 800, letterSpacing: "0.1em", color: "#C58A16",
+                      background: "#FFF5DE", borderRadius: R_PILL, padding: "3px 8px" }}>
+                      COOK {weekCooks[i]} · +{feeds.map(j => DAY_ABBR[j]).join("+")}
+                    </span>
+                  )}
+                  <button className="kg-ich-btn" aria-label={`Remove "${r.title}" from ${DAY_FULL[i].toLowerCase()}`}
                     onClick={e => { e.stopPropagation(); removeAt(i); }}
                     style={{ position: "absolute", top: 6, right: 6, width: 24, height: 24, borderRadius: "50%",
                       border: "none", background: "#FFE9EC", color: AZUKI, fontSize: 14, lineHeight: 1,
@@ -1362,47 +1748,52 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
-  // servings + bento meter + clear
+  // household servings (the default every NEW dinner starts at) + bento meter + clear
   function renderPorties() {
+    const allSame = week.filter(Boolean).every(s => s.servings === servingsDefault);
     return (
-        <section style={{ background: CARD, borderRadius: R_LG, padding: "13px 16px", boxShadow: SHADOW_SOFT,
-          display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 13.5, color: INK_SOFT, fontWeight: 800 }}>Servings</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-            <button className="kg-ich-btn" aria-label="fewer servings" onClick={() => setServings(s => Math.max(1, s - 1))}
-              style={{ width: 36, height: 36, borderRadius: "50%", border: "none", background: MATCHA, color: "#fff",
-                fontSize: 19, fontWeight: 800, boxShadow: SHADOW_SOFT, lineHeight: 1 }}>–</button>
-            <span style={{ fontSize: 18, fontWeight: 800, minWidth: "1.6ch", textAlign: "center", color: INK,
-              fontVariantNumeric: "tabular-nums" }}>{servings}</span>
-            <button className="kg-ich-btn" aria-label="more servings" onClick={() => setServings(s => Math.min(12, s + 1))}
-              style={{ width: 36, height: 36, borderRadius: "50%", border: "none", background: MATCHA, color: "#fff",
-                fontSize: 19, fontWeight: 800, boxShadow: SHADOW_SOFT, lineHeight: 1 }}>+</button>
+        <section style={{ background: CARD, borderRadius: R_LG, padding: "13px 16px", boxShadow: SHADOW_SOFT }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span style={{ fontSize: 13.5, color: INK_SOFT, fontWeight: 800 }}>Household</span>
+            <Stepper value={servingsDefault} min={1} max={MAX_SERVINGS} label="household servings"
+              onChange={setServingsDefault} />
+            <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
+              <BentoMeter filled={plannedCount} cell={15} />
+              {plannedCount > 0 && (
+                <button className="kg-ich-btn" onClick={() => updateWeek(() => emptyWeek())}
+                  style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
+                    color: INK_SOFT, fontSize: 12.5, fontWeight: 800, padding: "8px 12px" }}>
+                  Clear
+                </button>
+              )}
+            </div>
           </div>
-          <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>
-            <BentoMeter filled={selected.length} cell={15} />
-            {selected.length > 0 && (
-              <button className="kg-ich-btn" onClick={() => setSelected([])}
-                style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
-                  color: INK_SOFT, fontSize: 12.5, fontWeight: 800, padding: "8px 12px" }}>
-                Clear
+          <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 0 0", lineHeight: 1.5 }}>
+            New dinners start at {servingsDefault} {servingsDefault === 1 ? "serving" : "servings"}. Guests one night? Tap that day and change just that one.
+            {!allSame && plannedCount > 0 && (
+              <button className="kg-ich-btn" onClick={() => updateWeek(w => w.map(s => (s ? { ...s, servings: servingsDefault } : s)))}
+                style={{ marginLeft: 6, background: "transparent", border: "none", padding: 0, color: SAKURA_DP,
+                  fontSize: 12, fontWeight: 800, textDecoration: "underline" }}>
+                Set every day to {servingsDefault}
               </button>
             )}
-          </div>
+          </p>
         </section>
     );
   }
 
   // week stats + protein balance
   function renderWeekStats() {
-    if (selected.length === 0) return null;
+    if (plannedCount === 0) return null;
     return (
           <section style={{ background: RICE2, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.24em", textTransform: "uppercase", color: MATCHA_DP }}>均 · This week</span>
+              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.24em", textTransform: "uppercase", color: MATCHA_DP }}>均 · {weekOffset === 1 ? "Next week" : "This week"}</span>
               <Mascot type="tamago" size={30} bob={false} style={{ marginLeft: "auto", marginTop: -4 }} />
             </div>
             {[
-              ["DINNERS", `${selected.length} / ${MAX_DINNERS}`],
+              ["DINNERS", `${plannedCount} / ${DAYS}`],
+              ["COOKING EVENINGS", String(weekStats.cookDays)],
               ["TOTAL COOK TIME", fmtDur(weekStats.total)],
               ["HANDS-ON", fmtDur(weekStats.active)],
               ["GROCERIES", `${shoppingList.length} items`],
@@ -1415,7 +1806,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <div style={{ marginTop: 10 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
                 <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT }}>PROTEIN BALANCE</span>
-                <span style={{ fontSize: 11, fontWeight: 700, color: INK_SOFT }}>{selected.length} {selected.length === 1 ? "evening" : "evenings"}</span>
+                <span style={{ fontSize: 11, fontWeight: 700, color: INK_SOFT }}>{plannedCount} {plannedCount === 1 ? "evening" : "evenings"}</span>
               </div>
               <div style={{ display: "flex", height: 9, borderRadius: R_PILL, overflow: "hidden", background: "#F3E6D6", marginTop: 8 }}>
                 {["meat", "chicken", "fish", "veg"].map(k => weekStats.cats[k] > 0 && (
@@ -1435,14 +1826,51 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
+  // recently cooked — the history, newest first; tap to open the recipe
+  function renderRecent() {
+    const items = history.slice(0, 8);
+    if (!items.length) return null;
+    return (
+      <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 16px 10px", boxShadow: SHADOW_SOFT }}>
+        <SecTag onCard k="歴" label="Recently cooked" right={`${history.length} IN THE LOG`} />
+        {items.map(h => {
+          const r = byId(h.recipeId);
+          return (
+            <button key={h.id} className="kg-ich-btn" onClick={() => r && openRecipe(r.id)} disabled={!r}
+              style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", minHeight: 40, textAlign: "left",
+                background: "transparent", border: "none", borderBottom: `1px solid ${LINE}`, padding: "4px 0", color: INK }}>
+              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", color: INK_SOFT, minWidth: 48, fontVariantNumeric: "tabular-nums" }}>{fmtISO(h.date)}</span>
+              <span className="kg-ich-clamp1" style={{ flex: 1, fontSize: 13.5, fontWeight: 700 }}>{r?.favorite ? "★ " : ""}{h.title}</span>
+              {h.servings ? <span style={{ fontSize: 11.5, fontWeight: 800, color: INK_SOFT }}>👥 {h.servings}</span> : null}
+            </button>
+          );
+        })}
+      </section>
+    );
+  }
+
   // recipe library — big tap rows + the kept filters
   function renderLibrary() {
     return (
         <section ref={libRef} style={{ scrollMarginTop: 12 }}>
           <SecTag k="皿" label="Library" right={loaded ? `${shown.length} RECIPES` : "LOADING…"} />
-          <p style={{ fontSize: 13, color: G_MUTED, margin: "0 0 12px", lineHeight: 1.6 }}>
-            Pick up to {MAX_DINNERS} dinners for your week (the same dish may fill several days). 🍱
-          </p>
+          {pickDay != null ? (
+            /* picking for one day — the next ＋ lands there */
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, background: "#FFF0F3",
+              border: `2px solid ${SAKURA}`, borderRadius: R_LG, padding: "10px 12px", margin: "0 0 12px" }}>
+              <span style={{ fontSize: 20 }}>🍱</span>
+              <span style={{ flex: 1, fontSize: 13.5, fontWeight: 800, color: SAKURA_DP, lineHeight: 1.4 }}>
+                Choosing for {DAY_FULL[pickDay].toLowerCase()} {fmtD(weekDays[pickDay])} — tap ＋ on a dish
+              </span>
+              <button className="kg-ich-btn" onClick={() => setPickDay(null)}
+                style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
+                  fontSize: 12.5, fontWeight: 800, minHeight: 36, padding: "6px 12px" }}>Cancel</button>
+            </div>
+          ) : (
+            <p style={{ fontSize: 13, color: G_MUTED, margin: "0 0 12px", lineHeight: 1.6 }}>
+              ＋ puts a dish on the next free day — or tap a day on the week menu first to choose it. 🍱
+            </p>
+          )}
 
           {/* add a recipe — link or photo; opens the shared add sheet */}
           <button className="kg-ich-btn" onClick={() => { setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true); }}
@@ -1561,8 +1989,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             )}
           </div>
 
-          {/* kind (main-ingredient) chips */}
+          {/* kind (main-ingredient) chips, led by the ★ favourites toggle */}
           <div className="kg-ich-chiprow" role="group" aria-label="filter by kind">
+            <button className="kg-ich-chip" onClick={() => setFavOnly(v => !v)} aria-pressed={favOnly}
+              style={{ background: favOnly ? TAMAGO : "#fff", border: "none", borderRadius: R_PILL,
+                color: favOnly ? INK : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
+                whiteSpace: "nowrap", flexShrink: 0, boxShadow: favOnly ? "0 6px 14px rgba(255,206,99,.45)" : SHADOW_SOFT }}>
+              ★ Favourites
+            </button>
             {CATEGORY_FILTERS.map(c => {
               const on = cat === c.key;
               return (
@@ -1613,6 +2047,22 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </div>
           )}
 
+          {/* sort */}
+          <div className="kg-ich-chiprow" role="group" aria-label="sort the recipes" style={{ marginBottom: 6 }}>
+            <span style={{ fontSize: 12, fontWeight: 800, color: G_MUTED, alignSelf: "center", flexShrink: 0, letterSpacing: "0.08em" }}>SORT</span>
+            {[["az", "A–Z"], ["quick", "Quickest"], ["stale", "Not had lately"], ["new", "Newest"]].map(([k, label]) => {
+              const on = sortBy === k;
+              return (
+                <button key={k} className="kg-ich-chip" onClick={() => setSortBy(k)} aria-pressed={on}
+                  style={{ background: on ? RAMUNE_DP : "#fff", border: "none", borderRadius: R_PILL,
+                    color: on ? "#fff" : INK_SOFT, fontSize: 12.5, fontWeight: 800, padding: "7px 13px",
+                    whiteSpace: "nowrap", flexShrink: 0, boxShadow: SHADOW_SOFT }}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
           {!loaded && loadingCard}
           {loaded && shown.length === 0 && (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12, padding: "48px 0", color: G_MUTED }}>
@@ -1625,19 +2075,22 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               (.kg-ich-lib-list: the desk regrids this into recipe cards) */}
           <div className="kg-ich-lib-list" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {loaded && shown.map(r => {
-              const count  = countOf(r.id);
-              const inPlan = count > 0;
-              const full   = selected.length >= MAX_DINNERS;
+              const onDays = daysOf(r.id);
+              const inPlan = onDays.length > 0;
+              const full   = pickDay == null && firstEmptyDay(week) < 0;
               const cz     = cuisineOf(r.cuisine);
               const time   = r.totalTime || r.prepTime;
               const c      = catById.get(r.id) || "veg";
+              const lc     = lastCooked.get(r.id);
+              const target = pickDay != null ? DAY_ABBR[pickDay] : (firstEmptyDay(week, weekOffset === 0 ? todayIdx : 0) >= 0
+                ? DAY_ABBR[firstEmptyDay(week, weekOffset === 0 ? todayIdx : 0)] : "");
               return (
                 <article key={r.id} className="kg-ich-card"
                   style={{ display: "flex", alignItems: "center", gap: 12, background: CARD, borderRadius: R_LG,
                     padding: "10px 12px", minHeight: 78,
                     boxShadow: inPlan ? `0 0 0 3px ${SAKURA}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
                   {/* thumb — real photo falls back to the pastel emoji tile */}
-                  <div onClick={() => setDetail(r)} style={{ position: "relative", width: 58, height: 58, flexShrink: 0,
+                  <div onClick={() => openRecipe(r.id)} style={{ position: "relative", width: 58, height: 58, flexShrink: 0,
                     borderRadius: R_MD, overflow: "hidden", cursor: "pointer",
                     background: `linear-gradient(150deg, ${cz.a}, ${cz.b})`,
                     display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -1649,47 +2102,46 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     )}
                   </div>
                   {/* title + meta — taps open the recipe sheet */}
-                  <div onClick={() => setDetail(r)} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
+                  <div onClick={() => openRecipe(r.id)} style={{ flex: 1, minWidth: 0, cursor: "pointer" }}>
                     <div className="kg-ich-clamp kg-ich-title" style={{ fontFamily: F_DISPLAY, fontSize: 14.5, fontWeight: 800, color: INK, lineHeight: 1.3 }}>
                       {r.title}
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800,
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10.5, fontWeight: 800, flexWrap: "wrap",
                       letterSpacing: "0.12em", marginTop: 4, color: CAT_META[c].fg }}>
                       <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[c].bar, flexShrink: 0 }} />
                       {CAT_META[c].label}{time ? ` · ⏱ ${time}′` : ""}
+                      {inPlan && (
+                        <span style={{ color: "#fff", background: SAKURA, borderRadius: R_PILL, padding: "1px 7px", letterSpacing: "0.08em" }}>
+                          {onDays.map(i => DAY_ABBR[i]).join("·")}
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: INK_SOFT, marginTop: 3 }}>
+                      {lc ? `cooked ${lc.count}× · last ${fmtISO(lc.date)}` : "not cooked yet"}
                     </div>
                   </div>
-                  {/* controls: + (or [− n +]) with the library-remove ghost under it */}
+                  {/* controls: ★, ＋ (to the chosen / next free day), and the library-remove ghost */}
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                    {inPlan ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: 5, background: SAKURA,
-                        borderRadius: R_PILL, padding: "4px 6px", boxShadow: SHADOW_SOFT }}>
-                        <button className="kg-ich-btn" onClick={() => removeOneOf(r.id)}
-                          title="One day fewer" aria-label={`Remove one "${r.title}" from the bento`}
-                          style={{ width: 30, height: 30, borderRadius: "50%", border: "none", background: "rgba(255,255,255,.9)",
-                            color: AZUKI, fontSize: 18, fontWeight: 800, lineHeight: 1, cursor: "pointer" }}>–</button>
-                        <span style={{ minWidth: "1.2ch", textAlign: "center", color: "#fff", fontSize: 14, fontWeight: 800,
-                          fontVariantNumeric: "tabular-nums" }}>{count}</span>
-                        <button className="kg-ich-btn" onClick={() => addToPlan(r.id)} disabled={full}
-                          title={full ? `Max ${MAX_DINNERS} dinners` : "One more day"} aria-label={`Add another "${r.title}" to the bento`}
-                          style={{ width: 30, height: 30, borderRadius: "50%", border: "none",
-                            background: full ? "rgba(255,255,255,.5)" : "rgba(255,255,255,.9)",
-                            color: full ? "#D8907F" : SAKURA_DP, fontSize: 18, fontWeight: 800, lineHeight: 1,
-                            cursor: full ? "not-allowed" : "pointer" }}>+</button>
-                      </div>
-                    ) : (
-                      <button className="kg-ich-btn" onClick={() => addToPlan(r.id)} disabled={full}
-                        title={full ? `Max ${MAX_DINNERS} dinners` : "Into my bento"} aria-label={`Add "${r.title}" to my bento`}
-                        style={{ width: 44, height: 44, borderRadius: "50%",
-                          border: "none", background: "#fff",
-                          color: full ? "#D8C4B0" : SAKURA_DP, fontSize: 22, lineHeight: 1, fontWeight: 800,
-                          boxShadow: SHADOW_SOFT, cursor: full ? "not-allowed" : "pointer", opacity: full ? 0.6 : 1 }}>
-                        +
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button className="kg-ich-btn" onClick={() => toggleFavorite(r)} aria-pressed={!!r.favorite}
+                        aria-label={r.favorite ? `Unstar "${r.title}"` : `Star "${r.title}" as a favourite`}
+                        title={r.favorite ? "Favourite — tap to unstar" : "Mark as favourite"}
+                        style={{ width: 34, height: 34, borderRadius: "50%", border: "none", background: r.favorite ? "#FFF3D1" : "transparent",
+                          color: r.favorite ? "#E0A21B" : "#D8C4B0", fontSize: 19, lineHeight: 1, padding: 0 }}>
+                        {r.favorite ? "★" : "☆"}
                       </button>
-                    )}
+                      <button className="kg-ich-btn" onClick={() => addToPlan(r.id)} disabled={full}
+                        title={full ? "The week is full" : `On ${target}`} aria-label={`Put "${r.title}" on ${target || "the week"}`}
+                        style={{ minWidth: 44, height: 44, borderRadius: R_PILL, padding: "0 10px",
+                          border: "none", background: pickDay != null ? SAKURA : "#fff",
+                          color: full ? "#D8C4B0" : pickDay != null ? "#fff" : SAKURA_DP, fontSize: pickDay != null ? 12.5 : 22, lineHeight: 1, fontWeight: 800,
+                          boxShadow: SHADOW_SOFT, cursor: full ? "not-allowed" : "pointer", opacity: full ? 0.6 : 1, whiteSpace: "nowrap" }}>
+                        {pickDay != null ? `＋ ${target}` : "+"}
+                      </button>
+                    </div>
                     <button className="kg-ich-btn" onClick={() => handleRemove(r)}
                       title="Remove from the library" aria-label={`Remove "${r.title}" from the library`}
-                      style={{ width: 24, height: 24, borderRadius: "50%", border: "none",
+                      style={{ width: 24, height: 24, borderRadius: "50%", border: "none", alignSelf: "flex-end",
                         background: "#FFE9EC", color: AZUKI, fontSize: 12, fontWeight: 800, lineHeight: 1,
                         opacity: 0.65, boxShadow: "0 2px 5px rgba(214,91,120,.2)" }}>×</button>
                   </div>
@@ -1710,6 +2162,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {renderWeekRail()}
         {renderPorties()}
         {renderWeekStats()}
+        {renderRecent()}
       </div>
     );
   }
@@ -1720,8 +2173,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return (
       <div style={PANE}>
         <SecTag k="買" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
-        <div style={{ marginBottom: 14 }}>
-          <ShopAddForm onAdd={line => saveShopping(addShoppingLine(shopping, line))} />
+        {renderWeekSwitch()}
+        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+          <div style={{ flex: "1 1 220px" }}>
+            <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} />
+          </div>
+          {total > 0 && (
+            <button className="kg-ich-btn" onClick={shareList} aria-label="Share or copy the shopping list"
+              style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: RAMUNE_DP,
+                fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
+              📤 Share list
+            </button>
+          )}
         </div>
         {!loaded ? loadingCard : total === 0 ? (
           <div style={{ background: CARD, borderRadius: R_LG, padding: "36px 20px", boxShadow: SHADOW_SOFT,
@@ -1831,6 +2294,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                             <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", color: MATCHA_DP,
                               background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>＋ ADDED</span>
                           )}
+                          {it.forced && (
+                            <span role="button" tabIndex={0} title="bought in full even though the pantry has some — tap to undo"
+                              onClick={e => { e.preventDefault(); e.stopPropagation(); toggleForced(keyOf(it)); }}
+                              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleForced(keyOf(it)); } }}
+                              style={{ fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", color: AZUKI, cursor: "pointer",
+                                background: "#FFECEF", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>NEED ANYWAY ✕</span>
+                          )}
                           {it.days && it.days.length > 0 && (
                             <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.12em", color: "#C58A16",
                               background: "#FFF5DE", borderRadius: R_PILL, padding: "2px 7px", whiteSpace: "nowrap" }}>
@@ -1841,18 +2311,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                           {it.have > 0 && (
                             <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.1em", color: MATCHA_DP,
                               background: "#E8F6EC", borderRadius: R_PILL, padding: "2px 7px", whiteSpace: "nowrap" }}>
-                              🫙 {fmtQty(it.have)} {it.unit}
+                              🫙 {fmtAmount(it.have, it.unit)}
                             </span>
                           )}
                           {it.qty ? (
                             <span style={{ fontSize: 13.5, fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                              {fmtQty(it.qty)} {it.unit}
+                              {fmtAmount(it.qty, it.unit)}
                             </span>
                           ) : null}
                           {it.manual && (
                             <span role="button" tabIndex={0} aria-label={`remove ${it.name} from the list`}
-                              onClick={e => { e.preventDefault(); e.stopPropagation(); removeManualLine(it.name, it.unit); }}
-                              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); removeManualLine(it.name, it.unit); } }}
+                              onClick={e => { e.preventDefault(); e.stopPropagation(); removeManualLine(it.name, it.rawUnit ?? it.unit); }}
+                              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); removeManualLine(it.name, it.rawUnit ?? it.unit); } }}
                               style={{ flexShrink: 0, fontSize: 14, color: INK_SOFT, fontWeight: 800, padding: "2px 6px",
                                 cursor: "pointer", borderRadius: 8 }}>
                               ✕
@@ -1867,13 +2337,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
                 marginTop: 14, paddingTop: 12, borderTop: `1px solid ${LINE}` }}>
                 <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.18em", color: INK_SOFT }}>
-                  WEEK {weekNr} LIST · {servings}P · JUMBO GENT
+                  WEEK {weekNr} LIST · JUMBO GENT
                 </span>
                 <span style={{ fontSize: 14, fontWeight: 800, color: INK, fontVariantNumeric: "tabular-nums" }}>{checkedCount} / {total}</span>
               </div>
               <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 0 4px", lineHeight: 1.55 }}>
-                Merged per ingredient (unit-aware), scaled to {servings} servings, minus what your pantry already holds.
-                Ticks are kept — even after a reload in the aisle.
+                Merged per ingredient (g and kg, ml and l add up), scaled to each day's servings, minus what your pantry already holds.
+                Ticks are kept and synced — tick on the phone, the laptop sees it too.
               </p>
               {checkedCount > 0 && (
                 <>
@@ -1929,13 +2399,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     </span>
                   )}
                   <span style={{ fontSize: 13.5, fontWeight: 800, color: MATCHA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                    {it.have == null ? "in stock" : `${fmtQty(it.have)} ${it.unit}`}
+                    {it.have == null ? "in stock" : fmtAmount(it.have, it.unit)}
                   </span>
+                  {/* the pantry can be wrong (the jar is emptier than it says) — buy it anyway */}
+                  <button className="kg-ich-btn" onClick={() => toggleForced(keyOf(it))}
+                    aria-label={`Put ${it.name} back on the list`}
+                    style={{ flexShrink: 0, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
+                      color: SAKURA_DP, fontSize: 11.5, fontWeight: 800, minHeight: 34, padding: "4px 10px", whiteSpace: "nowrap" }}>
+                    Need it
+                  </button>
                 </div>
               );
             })}
             <p style={{ fontSize: 12, color: INK_SOFT, margin: "10px 0 4px", lineHeight: 1.55 }}>
-              Left off the list because it's still in the kitchen. ⏳ means it's past its usual shelf life — worth a sniff before you count on it.
+              Left off the list because it's still in the kitchen. ⏳ means it's past its usual shelf life — worth a sniff before you count on it. "Need it" puts a line back on the list.
             </p>
             <button className="kg-ich-btn" onClick={() => setShowPantry(true)}
               style={{ width: "100%", marginTop: 4, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
@@ -1959,9 +2436,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             display: "flex", flexDirection: "column", alignItems: "center", gap: 12, textAlign: "center", color: INK_SOFT }}>
             <Mascot type="onigiri" size={72} />
             <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-              No dinner planned yet. Pick a dish first and the recipe will be waiting for you here.
+              Nothing planned this week yet. Put a dish on a day and the recipe will be waiting for you here.
             </span>
-            <button className="kg-ich-btn" onClick={goPlanLibrary}
+            <button className="kg-ich-btn" onClick={() => { setWeekOffset(0); setMode("plan"); }}
               style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
                 fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
               献 To your week plan
@@ -1970,31 +2447,56 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         </div>
       );
     }
-    const scale = servings / (heroRecipe.servings || servings || 1);
+    const scale = scaleFor(heroRecipe, heroServ);
+    const isToday = hIdx === thisWk.todayIdx;
     return (
       <div style={PANE}>
-        {/* tonight hero — facts + act/wait split */}
+        {/* which day — every planned day of this week, today first in line */}
+        <div className="kg-ich-chiprow" role="tablist" aria-label="Which day to cook">
+          {thisWeek.map((s, i) => {
+            if (!s) return null;
+            const on = i === hIdx;
+            const left = leftoverSource(thisWeek, i) >= 0;
+            const done = !!planDoc.cooked[`${thisWk.key}:${i}:${s.id}`];
+            return (
+              <button key={i} role="tab" aria-selected={on} className="kg-ich-chip" onClick={() => setCookDay(i)}
+                style={{ background: on ? SAKURA : "#fff", border: "none", borderRadius: R_PILL, flexShrink: 0,
+                  color: on ? "#fff" : i === thisWk.todayIdx ? SAKURA_DP : INK_SOFT, fontSize: 12.5, fontWeight: 800,
+                  padding: "8px 13px", whiteSpace: "nowrap", boxShadow: on ? "0 6px 14px rgba(242,109,139,.30)" : SHADOW_SOFT }}>
+                {DAY_ABBR[i]}{i === thisWk.todayIdx ? " · today" : ""}{left ? " ♻" : ""}{done ? " ✓" : ""}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* the dish — facts + act/wait split */}
         <section style={{ position: "relative", background: CARD, borderRadius: R_LG, padding: "18px 18px 20px",
           boxShadow: SHADOW_SOFT, overflow: "hidden" }}>
           <span aria-hidden="true" style={{ position: "absolute", right: 8, top: -6, fontSize: 76, opacity: 0.13, pointerEvents: "none" }}>
             {cuisineOf(heroRecipe.cuisine).emoji}
           </span>
           <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.26em", textTransform: "uppercase", color: SAKURA_DP, marginBottom: 8 }}>
-            今夜 · {hIdx === todayIdx ? "What's for dinner tonight" : "Planned"} · {DAY_FULL[hIdx]} {fmtD(thisDays[hIdx])}
+            今夜 · {isToday ? "What's for dinner tonight" : "Planned"} · {DAY_FULL[hIdx]} {fmtD(thisDays[hIdx])}
           </div>
-          <h2 className="kg-ich-title" onClick={() => setDetail(heroRecipe)}
+          <h2 className="kg-ich-title" onClick={() => setDetailCtx({ id: heroRecipe.id, day: hIdx, weekKey: thisWk.key })}
             style={{ fontFamily: F_DISPLAY, fontSize: 22, fontWeight: 800, color: INK, lineHeight: 1.25, margin: "0 0 6px" }}>
-            {heroRecipe.title}
+            {heroRecipe.favorite ? "★ " : ""}{heroRecipe.title}
           </h2>
-          {heroRecipe.subtitle && (
-            <p style={{ fontSize: 13.5, color: INK_SOFT, lineHeight: 1.6, margin: "0 0 14px" }}>{heroRecipe.subtitle}</p>
+          {heroSrc >= 0 && (
+            <div style={{ background: "#E4F3F5", color: RAMUNE_DP, fontSize: 13.5, fontWeight: 800, borderRadius: R_MD,
+              padding: "10px 13px", margin: "6px 0 12px", lineHeight: 1.5 }}>
+              ♻ Leftovers — {DAY_FULL[heroSrc].toLowerCase()} cooked enough for today. Just reheat {heroServ} {heroServ === 1 ? "serving" : "servings"}.
+            </div>
+          )}
+          {heroRecipe.subtitle && heroSrc < 0 && (
+            <p className="kg-ich-clamp" style={{ fontSize: 13.5, color: INK_SOFT, lineHeight: 1.6, margin: "0 0 14px" }}>{heroRecipe.subtitle}</p>
           )}
           {/* facts row */}
           <div style={{ display: "flex", gap: 22, flexWrap: "wrap", marginBottom: 16 }}>
             {[
               [`${heroT.total}′`, "TOTAL"],
               [`${heroT.active}′`, "HANDS-ON"],
-              [String(servings), "SERVINGS"],
+              [String(heroServ), heroFeeds.length ? `SERVINGS (+${heroFeeds.map(j => DAY_ABBR[j]).join("+")})` : "SERVINGS"],
               [String((heroRecipe.ingredients || []).length), "INGREDIENTS"],
             ].map(([v, l]) => (
               <div key={l}>
@@ -2019,45 +2521,40 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               WAITING {heroT.passive}′
             </span>
           </div>
-          {heroT.tip && (
+          {heroT.tip && heroSrc < 0 && (
             <p style={{ margin: "13px 0 0", fontSize: 13, lineHeight: 1.6, color: INK_SOFT, borderLeft: `3px solid ${RAMUNE}`, paddingLeft: 12 }}>
               💡 {heroT.tip}
             </p>
           )}
-          <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap" }}>
-            <button className="kg-ich-btn" onClick={() => setDetail(heroRecipe)}
+          <div style={{ display: "flex", gap: 10, marginTop: 16, flexWrap: "wrap", alignItems: "center" }}>
+            <button className="kg-ich-btn" onClick={() => setDetailCtx({ id: heroRecipe.id, day: hIdx, weekKey: thisWk.key })}
               style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff",
                 fontSize: 14, fontWeight: 800, minHeight: 44, padding: "10px 18px", boxShadow: SHADOW_SOFT }}>
               ▸ Recipe card
             </button>
-            {thisPlan.length > 1 && (
-              <button className="kg-ich-btn" onClick={() => setHeroIdx((hIdx + 1) % thisPlan.length)}
-                style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
-                  color: INK_SOFT, fontSize: 14, fontWeight: 800, minHeight: 44, padding: "9px 16px" }}>
-                Switch recipe
-              </button>
-            )}
+            <WakeToggle active={!wide ? mode === "cook" : deskSide === "cook"} />
           </div>
         </section>
 
-        {/* mise en place — scaled ingredients */}
+        {heroSrc < 0 && (<>
+        {/* mise en place — scaled to what this day cooks */}
         <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
-          <SecTag onCard k="皿" label="Mise en place" right={`${servings} SERVINGS`} />
+          <SecTag onCard k="皿" label="Mise en place" right={`${heroServ} SERVINGS`} />
           {(heroRecipe.ingredients || []).map((ing, i) => (
             <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10,
               minHeight: 42, padding: "3px 0", borderBottom: `1px solid ${LINE}`, fontSize: 14 }}>
-              <span style={{ flex: 1, fontWeight: 600, color: INK }}>{ing.name}</span>
+              <span style={{ flex: 1, fontWeight: 600, color: INK }}>{displayName(ing.name)}</span>
               {/* a 🫙 means this one comes off the shelf, not out of a shopping bag */}
               {pantryBy.has(stockKey(ing.name, ing.unit)) && (
                 <span title="in your pantry" style={{ fontSize: 12, flexShrink: 0 }}>🫙</span>
               )}
               <span style={{ fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                {fmtQty((Number(ing.qty) || 0) * scale)} {ing.unit}
+                {ingAmount(ing, scale)}
               </span>
             </div>
           ))}
           {/* Closing the loop: cooking is what turns stock back into a shopping
-              need next week. Reversible — a mis-tap at the stove puts it back. */}
+              need next week, and what writes the history. Reversible. */}
           <button className="kg-ich-btn" onClick={toggleCooked}
             style={{ width: "100%", marginTop: 14,
               background: heroCooked ? "#fff" : `linear-gradient(150deg, ${MATCHA}, ${MATCHA_DP})`,
@@ -2069,43 +2566,28 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           </button>
         </section>
 
-        {/* per-phase step timeline */}
+        {/* the method, step by step — tap a step when it's done, start its timer */}
         <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
           <SecTag onCard k="火" label="Method" right={`${heroT.steps.length} STEPS`} />
-          <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
-            {heroT.steps.map((s, i) => {
-              const passive = s.mode === "passive";
-              return (
-                <li key={i} style={{ display: "flex", alignItems: "flex-start", gap: 12, padding: "11px 0",
-                  borderBottom: i < heroT.steps.length - 1 ? `1px solid ${LINE}` : "none" }}>
-                  <span style={{ flex: "0 0 auto", width: 28, height: 28, borderRadius: "50%", background: passive ? RAMUNE : SAKURA,
-                    color: "#fff", fontWeight: 800, fontSize: 13.5, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
-                  <span style={{ flex: 1, fontSize: 14, fontWeight: 600, color: INK, lineHeight: 1.55, whiteSpace: "pre-wrap" }}>{s.text}</span>
-                  {s.minutes != null && (
-                    <span style={{ flex: "0 0 auto", fontSize: 11.5, fontWeight: 800, padding: "4px 10px", borderRadius: R_PILL,
-                      whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums", letterSpacing: "0.06em",
-                      background: passive ? "#E4F3F5" : "#FFE3EA", color: passive ? RAMUNE_DP : SAKURA_DP }}>
-                      {passive ? "WAIT" : "ACTIVE"} {s.minutes}′
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-          <p style={{ fontSize: 12.5, color: INK_SOFT, margin: "10px 0 0", lineHeight: 1.6 }}>
-            <b style={{ color: INK }}>Pink = hands busy, blue = you're free.</b>
-          </p>
+          <CookSteps key={`${thisWk.key}:${hIdx}:${heroRecipe.id}`} steps={heroT.steps} runKey={`${heroRecipe.id}`} />
         </section>
+        </>)}
       </div>
     );
   }
 
   /* ═══════════════════ shell — header · mode pane · mode nav ═══════════════ */
+  // The open recipe sheet resolves live from the corpus (so an edit or a ★
+  // shows at once) and from the plan (so a day's servings/move reflect at once).
+  const detailRecipe = detailCtx ? byId(detailCtx.id) : null;
+  const detailWk = detailCtx && detailCtx.weekKey === nextWk.key ? nextWk : thisWk;
+  const detailWeek = sanitizeWeek(planDoc.weeks[detailWk.key], servingsDefault);
+
   const shopLeft = toBuy.length - checkedCount;
   const navBadge = {
-    plan: selected.length ? `${selected.length}/${MAX_DINNERS}` : "",
+    plan: plannedCount ? `${plannedCount}/${DAYS}` : "",
     lib: loaded ? String(recipes.length) : "",
-    shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} to go` : "✓ done") : (covered.length ? "🫙 covered" : ""),
+    shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} left` : "✓ done") : (covered.length ? "🫙 covered" : ""),
     cook: heroT ? `${heroT.total}′` : "",
   };
 
@@ -2214,7 +2696,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         background: "linear-gradient(160deg,#FFFDFB,#FFF0E4)", boxShadow: SHADOW_SOFT }}>
         <span style={{ fontFamily: F_ROUND, fontSize: 27, fontWeight: 800, color: SAKURA,
           textShadow: "2px 2px 0 #FFE3EA", lineHeight: 0.9, flexShrink: 0 }}>市川</span>
-        <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <div style={{ display: "flex", flexDirection: "column", minWidth: 0, flex: "1 1 auto", overflow: "hidden" }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
             <span style={{ fontFamily: F_DISPLAY, fontSize: 17, fontWeight: 800, letterSpacing: 0.4, color: INK, whiteSpace: "nowrap" }}>
               Ichi<span style={{ color: MATCHA_DP }}>kawa</span>
@@ -2229,9 +2711,17 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           </span>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
-          <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.14em", color: INK_SOFT, whiteSpace: "nowrap" }}>
-            WEEK {weekNr}
-          </span>
+          {/* the week number is on the week menu too — the phone header has no room for both */}
+          {wide && (
+            <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.14em", color: INK_SOFT, whiteSpace: "nowrap" }}>
+              WEEK {weekNr}
+            </span>
+          )}
+          <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
+            style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
+              color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap" }}>
+            🫙{pantry.length ? ` ${pantry.length}` : ""}
+          </button>
           <Mascot type="panda" size={38} />
           {onExit && (
             <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
@@ -2305,15 +2795,22 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           const badge = navBadge[m.id];
           return (
             <button key={m.id} className="kg-ich-btn" onClick={() => setMode(m.id)} aria-pressed={on}
-              style={{ flex: 1, minHeight: 56, borderRadius: R_MD, border: "none",
+              style={{ flex: 1, minWidth: 0, minHeight: 56, borderRadius: R_MD, border: "none",
                 background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT,
                 display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 3,
                 fontWeight: 800, boxShadow: on ? "0 8px 18px rgba(242,109,139,.32)" : "none" }}>
               <span style={{ fontSize: 19, lineHeight: 1 }}>{m.k}</span>
-              <span style={{ fontSize: 10.5, letterSpacing: "0.14em", textTransform: "uppercase", whiteSpace: "nowrap",
+              <span style={{ fontSize: 10.5, letterSpacing: "0.12em", textTransform: "uppercase", whiteSpace: "nowrap",
                 display: "block", maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", textAlign: "center" }}>
-                {m.label}{badge ? ` · ${badge}` : ""}
+                {m.label}{wide && badge ? ` · ${badge}` : ""}
               </span>
+              {/* the phone puts the count on its own line so neither gets clipped */}
+              {!wide && (
+                <span style={{ fontSize: 9.5, letterSpacing: "0.04em", whiteSpace: "nowrap", opacity: badge ? 0.85 : 0,
+                  maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {badge || "·"}
+                </span>
+              )}
             </button>
           );
         })}
@@ -2326,6 +2823,27 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
           borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
           {removeNote}
+        </div>
+      )}
+
+      {/* ── undo a library remove ── */}
+      {undoRemove && !removeNote && (
+        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 96, zIndex: 91,
+          display: "flex", alignItems: "center", gap: 10, background: "#FFF0E6", color: INK, fontSize: 14, fontWeight: 700,
+          borderRadius: R_MD, padding: "8px 10px 8px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
+          <span className="kg-ich-clamp1" style={{ flex: 1 }}>Removed "{undoRemove.title}"</span>
+          <button className="kg-ich-btn" onClick={handleUndoRemove}
+            style={{ background: SAKURA, border: "none", borderRadius: R_PILL, color: "#fff", fontSize: 13.5, fontWeight: 800,
+              minHeight: 38, padding: "6px 14px" }}>Undo</button>
+        </div>
+      )}
+
+      {/* ── plan-save warning toast (the local write already succeeded) ── */}
+      {planErr && (
+        <div role="status" style={{ position: "absolute", left: 16, right: 16, bottom: 150, zIndex: 90,
+          background: "#FFF0E6", color: SAKURA_DP, fontSize: 14, fontWeight: 700, textAlign: "center",
+          borderRadius: R_MD, padding: "11px 16px", boxShadow: SHADOW_LIFT, animation: "ichPop .2s ease" }}>
+          {planErr}
         </div>
       )}
 
@@ -2345,9 +2863,21 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         onClose={() => { if (!addBusy && !photoBusy) { setAddOpen(false); setAddErr(null); setAddDup(null); setPhotoErr(null); setPhotoOk(null); } }} />}
 
       {/* ── recipe card sheet ── */}
-      {detail && <RecipeSheet recipe={detail} servings={servings} count={countOf(detail.id)}
-        canAdd={selected.length < MAX_DINNERS} onAdd={() => addToPlan(detail.id)}
-        onRemoveOne={() => removeOneOf(detail.id)} onClose={() => setDetail(null)}
+      {detailRecipe && <RecipeSheet recipe={detailRecipe} ctx={detailCtx}
+        week={detailWeek} weekDays={detailWk.days} weekLabel={detailWk.key === thisWk.key ? "this week" : "next week"}
+        todayIdx={detailWk.key === thisWk.key ? thisWk.todayIdx : -1}
+        servingsDefault={servingsDefault} byId={byId} lastCooked={lastCooked.get(detailRecipe.id)}
+        onPlace={(day, sv) => {
+          updateWeek(w => setDay(w, day, { id: detailRecipe.id, servings: sv }), detailWk.key);
+          flash(`"${detailRecipe.title}" → ${DAY_ABBR[day]} 🍱`, 2200);
+          setDetailCtx(c => c && { ...c, day });
+          setPickDay(null);
+        }}
+        onSlot={fn => updateWeek(w => fn(w), detailWk.key)}
+        onRemoveDay={day => { updateWeek(w => clearDay(w, day), detailWk.key); setDetailCtx(c => c && { ...c, day: null }); }}
+        onMove={(from, to) => { updateWeek(w => swapDays(w, from, to), detailWk.key); setDetailCtx(c => c && { ...c, day: to }); }}
+        onToggleFavorite={() => toggleFavorite(detailRecipe)}
+        onClose={() => setDetailCtx(null)}
         onSaveIngredients={handleSaveIngredients} onSaveRecipe={handleSaveRecipe} />}
 
       {/* ── pantry-save warning toast (the local write already succeeded) ── */}
@@ -2369,14 +2899,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       )}
 
       {/* ── store floorplan sheet — shares the persisted ticks with SHOP ── */}
-      {showRoute && <RouteSheet items={toBuy} servings={servings}
+      {showRoute && <RouteSheet items={toBuy}
         checked={aisleChecked} onToggle={toggleAisle} onClose={() => setShowRoute(false)} />}
 
       {/* ── pantry sheet — the stock itself, editable ── */}
       {showPantry && <PantrySheet items={pantry} today={today}
-        onSet={(key, qty) => savePantry(setStock(pantry, key, qty, today))}
-        onRemove={key => savePantry(removeStock(pantry, key))}
-        onAdd={line => savePantry(addStock(pantry, [line], today))}
+        onSet={(key, qty) => savePantry(cur => setStock(cur, key, qty, today))}
+        onRemove={key => savePantry(cur => removeStock(cur, key))}
+        onRemoveMany={keys => savePantry(cur => keys.reduce((acc, k) => removeStock(acc, k), cur))}
+        onAdd={line => savePantry(cur => addStock(cur, [line], today))}
         onClose={() => setShowPantry(false)} />}
 
       {/* ── put-away sheet — confirm the weight you actually bought ── */}
@@ -2411,7 +2942,22 @@ const withTimes = f => {
 // ─── Recipe card sheet — bottom sheet with the full cooking-mode detail ──────
 // position:absolute child of the root (NOT fixed) so it works identically in
 // the desktop takeover and inside MobileShell's visualViewport-sized area.
-function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, onClose, onSaveIngredients, onSaveRecipe }) {
+function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, servingsDefault, byId, lastCooked,
+                       onPlace, onSlot, onRemoveDay, onMove, onToggleFavorite, onClose, onSaveRecipe }) {
+  // Two ways in. From a DAY card the sheet is about that day: its servings
+  // stepper changes the day (persisted), and the footer moves / removes it or
+  // turns the next day into leftovers. From the LIBRARY the stepper is a
+  // preview, and the footer puts the dish on a day at that many servings.
+  const day = ctx && ctx.day != null && week[ctx.day] && week[ctx.day].id === r.id ? ctx.day : null;
+  const slot = day != null ? week[day] : null;
+  const cooks = cookServings(week);
+  const src = day != null ? leftoverSource(week, day) : -1;
+  const feeds = day != null && src < 0 ? feedsDays(week, day) : [];
+  const [libServ, setLibServ] = useState(servingsDefault);
+  // What the card shows amounts for: a cook day shows the whole pot (its own
+  // servings + the leftover days it feeds); a leftover day shows its portion.
+  const viewServ = slot ? (src >= 0 ? slot.servings : cooks[day]) : libServ;
+  const onDays = week.map((s, i) => (s && s.id === r.id ? i : -1)).filter(i => i >= 0);
   // Full recipe editing — one unified edit mode covering title/tags/servings/times/
   // steps/ingredients. `form` holds every editable field as controlled strings
   // (quantities/minutes are BASE amounts per r.servings); null means "not editing".
@@ -2439,13 +2985,18 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
       subtitle:    r.subtitle || "",
       cuisine:     r.cuisine || "",
       tags:        (r.tags || []).join(", "),
-      servings:    r.servings == null ? "" : String(r.servings),
+      // The editor opens at the SAME servings the card shows, with the amounts
+      // scaled to match — what you saw is what you edit. Saving stores that as
+      // the recipe's own yield (amounts are relative, so nothing else moves).
+      servings:    viewServ,
+      rescale:     true,
       totalTime:   r.totalTime == null ? "" : String(r.totalTime),
       activeTime:  r.activeTime == null ? "" : String(r.activeTime),
       parallelTip: r.parallelTip || "",
-      ingredients: (r.ingredients || []).map(i => ({
-        name: i.name || "", qty: i.qty == null ? "" : String(i.qty), unit: i.unit || "",
-      })),
+      ingredients: (r.ingredients || []).map(i => {
+        const n = Number(i.qty);
+        return { name: i.name || "", qty: Number.isFinite(n) && i.qty != null && i.qty !== "" ? String(roundQty(n * scaleFor(r, viewServ))) : "", unit: i.unit || "" };
+      }),
       steps: normSteps(r.steps).map(s => ({
         text: s.text || "", minutes: s.minutes == null ? "" : String(s.minutes),
         mode: s.mode === "passive" ? "passive" : "active",
@@ -2457,6 +3008,18 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
     });
   };
   const cancelEdit = () => { setForm(null); setEditErr(""); };
+  // The servings stepper in the editor. With "scale the amounts" on (default)
+  // every quantity follows (2 → 4 doubles them); off, it only corrects the label
+  // — for a recipe whose page said 4 but whose amounts were really for 2.
+  const setFormServings = n => setForm(f => {
+    const next = Math.max(1, Math.min(MAX_SERVINGS, n));
+    if (!f.rescale || next === f.servings) return { ...f, servings: next };
+    const k = next / f.servings;
+    return { ...f, servings: next, ingredients: f.ingredients.map(row => {
+      const q = Number(row.qty);
+      return row.qty === "" || !Number.isFinite(q) ? row : { ...row, qty: String(roundQty(q * k)) };
+    }) };
+  });
   // Typing in either time field is a manual override — from then on step edits
   // leave the times alone (until the recalculate button puts them back on auto).
   const setField = (k, val) => setForm(f => (
@@ -2507,7 +3070,7 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
         })
         .filter(row => row.text),
     };
-    const sv = num(form.servings);   if (sv !== undefined) patch.servings = sv;
+    const sv = num(form.servings);   if (sv !== undefined && sv > 0) patch.servings = sv;
     const tt = num(form.totalTime);  if (tt !== undefined) patch.totalTime = tt;
     const at = num(form.activeTime); if (at !== undefined) patch.activeTime = at;
     setSaving(true); setEditErr("");
@@ -2528,9 +3091,8 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
   const miniBtn = { width: 30, height: 30, borderRadius: "50%", border: "none", background: "#fff", color: INK,
     fontSize: 14, fontWeight: 800, lineHeight: 1, cursor: "pointer", boxShadow: SHADOW_SOFT };
 
-  const scale = servings / (r.servings || servings || 1);
+  const scale = scaleFor(r, viewServ);
   const cz = cuisineOf(r.cuisine);
-  const inPlan = count > 0;
   const t = cookTiming(r);
   const activeFlex = t.active || 1;
   const passiveFlex = t.passive;
@@ -2551,14 +3113,22 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
               fontWeight: 800, boxShadow: SHADOW_SOFT }}>✕</button>
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
             <span style={{ fontSize: 38, filter: "drop-shadow(0 4px 8px rgba(150,110,80,.25))" }}>{cz.emoji}</span>
-            <div style={{ minWidth: 0, paddingRight: 40 }}>
+            <div style={{ minWidth: 0, paddingRight: 84 }}>
               <h2 style={{ fontFamily: F_DISPLAY, fontSize: 19, fontWeight: 800, color: INK, lineHeight: 1.25, margin: 0 }}>{r.title}</h2>
-              {r.subtitle && <div style={{ fontSize: 13, color: "rgba(91,71,80,.8)", marginTop: 2, fontWeight: 600 }}>{r.subtitle}</div>}
+              {r.subtitle && <div className="kg-ich-clamp" style={{ fontSize: 13, color: "rgba(91,71,80,.8)", marginTop: 2, fontWeight: 600 }}>{r.subtitle}</div>}
+              <div style={{ fontSize: 12, color: "rgba(91,71,80,.75)", marginTop: 4, fontWeight: 700 }}>
+                {lastCooked ? `Cooked ${lastCooked.count}× · last ${fmtISO(lastCooked.date)}` : "Not cooked yet"}
+              </div>
             </div>
           </div>
+          <button className="kg-ich-btn" onClick={onToggleFavorite} aria-pressed={!!r.favorite}
+            aria-label={r.favorite ? "Unstar this recipe" : "Star this recipe as a favourite"}
+            style={{ position: "absolute", top: 14, right: 58, width: 36, height: 36, borderRadius: "50%",
+              background: r.favorite ? "#FFF3D1" : "rgba(255,255,255,.85)", border: "none", color: r.favorite ? "#E0A21B" : INK_SOFT,
+              fontSize: 18, lineHeight: 1, fontWeight: 800, boxShadow: SHADOW_SOFT, padding: 0 }}>{r.favorite ? "★" : "☆"}</button>
           <div style={{ display: "flex", gap: 7, marginTop: 12, flexWrap: "wrap" }}>
             {r.cuisine && <span style={{ fontSize: 12.5, fontWeight: 800, color: SAKURA_DP, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>{r.cuisine}</span>}
-            <span style={{ fontSize: 12.5, fontWeight: 800, color: INK, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>👥 {servings} servings</span>
+            <span style={{ fontSize: 12.5, fontWeight: 800, color: INK, background: "rgba(255,255,255,.7)", borderRadius: R_PILL, padding: "3px 11px" }}>👥 {viewServ} {viewServ === 1 ? "serving" : "servings"}</span>
             {(r.tags || []).map(t2 => (
               <span key={t2} style={{ fontSize: 12.5, fontWeight: 700, color: INK_SOFT, background: "rgba(255,255,255,.55)", borderRadius: R_PILL, padding: "3px 11px" }}>{t2}</span>
             ))}
@@ -2634,6 +3204,15 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
           {!editing && (
             <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 2 }}>
               <div style={{ fontFamily: F_DISPLAY, fontSize: 15, fontWeight: 800, color: MATCHA_DP }}>🧂 Ingredients</div>
+              {/* the servings the amounts below are for — a day's own number from a day card */}
+              {slot && src < 0 && feeds.length ? (
+                <span style={{ fontSize: 12, fontWeight: 800, color: "#C58A16", background: "#FFF5DE", borderRadius: R_PILL, padding: "4px 10px" }}>
+                  for {viewServ} · incl. {feeds.map(j => DAY_ABBR[j]).join("+")}
+                </span>
+              ) : (
+                <Stepper value={viewServ} min={1} max={MAX_SERVINGS} size={30} label="servings"
+                  onChange={n => (slot ? onSlot(w => setDay(w, day, { ...slot, servings: n })) : setLibServ(n))} />
+              )}
               <button className="kg-ich-btn" onClick={startEdit} aria-label="Edit recipe"
                 style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 6, background: "#FFF0F3", border: "none",
                   borderRadius: R_PILL, color: SAKURA_DP, fontSize: 12.5, fontWeight: 800, padding: "6px 13px",
@@ -2654,9 +3233,9 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
               {(r.ingredients || []).map((ing, i) => (
                 <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, fontSize: 14, color: INK,
                   minHeight: 40, padding: "4px 0", borderBottom: `1px solid ${LINE}` }}>
-                  <span style={{ fontWeight: 600 }}>{ing.name}</span>
+                  <span style={{ fontWeight: 600 }}>{displayName(ing.name)}</span>
                   <span style={{ fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                    {fmtQty((Number(ing.qty) || 0) * scale)} {ing.unit}
+                    {ingAmount(ing, scale)}
                   </span>
                 </div>
               ))}
@@ -2685,11 +3264,10 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
                     <input value={form.cuisine} onChange={e => setField("cuisine", e.target.value)}
                       placeholder="e.g. Italiaans" aria-label="Cuisine" style={fInput} />
                   </div>
-                  <div style={{ width: 92, flexShrink: 0 }}>
+                  <div style={{ flexShrink: 0 }}>
                     <label style={fLabel}>Servings</label>
-                    <input value={form.servings} onChange={e => setField("servings", e.target.value)}
-                      inputMode="numeric" placeholder="2" aria-label="Servings"
-                      style={{ ...fInput, textAlign: "center", fontWeight: 800, fontVariantNumeric: "tabular-nums" }} />
+                    <Stepper value={form.servings} min={1} max={MAX_SERVINGS} size={34} label="recipe servings"
+                      onChange={setFormServings} />
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 9 }}>
@@ -2740,9 +3318,16 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
               {/* ingredients */}
               <div>
                 <div style={{ fontFamily: F_DISPLAY, fontSize: 14, fontWeight: 800, color: MATCHA_DP, marginBottom: 4 }}>🧂 Ingredients</div>
-                <div style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, marginBottom: 9 }}>
-                  Quantities per {form.servings || r.servings || servings} servings. The shopping list scales them to your servings.
+                <div style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, marginBottom: 6, lineHeight: 1.5 }}>
+                  Amounts for <b style={{ color: INK }}>{form.servings} {form.servings === 1 ? "serving" : "servings"}</b> — the same numbers the card showed.
+                  The week list scales them to each day's servings.
                 </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, color: INK_SOFT,
+                  marginBottom: 10, cursor: "pointer" }}>
+                  <input type="checkbox" checked={form.rescale} onChange={e => setForm(f => ({ ...f, rescale: e.target.checked }))}
+                    style={{ width: 18, height: 18, accentColor: MATCHA_DP, margin: 0 }} />
+                  Changing servings scales the amounts (untick to only fix the number)
+                </label>
                 <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
                   {form.ingredients.map((row, i) => (
                     <div key={i} style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -2836,40 +3421,65 @@ function RecipeSheet({ recipe: r, servings, count, canAdd, onAdd, onRemoveOne, o
           )}
         </div>
 
-        {/* sheet footer — add / [− n +] stepper */}
-        <div style={{ flexShrink: 0, padding: "12px 20px", paddingBottom: "max(12px, env(safe-area-inset-bottom))",
-          borderTop: `1px solid ${LINE}`, display: "flex",
-          alignItems: "center", justifyContent: inPlan ? "space-between" : "flex-end", gap: 12, background: "#FFFDFB" }}>
-          {inPlan && (
-            <span style={{ fontSize: 13.5, fontWeight: 700, color: INK_SOFT }}>
-              {count}× in your bento{count > 1 ? " · several days 🍱" : ""}
+        {/* sheet footer — the day this dish is on (move / leftovers / remove),
+            or, from the library, which day to put it on */}
+        {!editing && (
+        <div style={{ flexShrink: 0, padding: "10px 16px", paddingBottom: "max(12px, env(safe-area-inset-bottom))",
+          borderTop: `1px solid ${LINE}`, display: "flex", flexDirection: "column", gap: 8, background: "#FFFDFB" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ flex: 1, fontSize: 11.5, fontWeight: 800, letterSpacing: "0.14em", color: INK_SOFT, textTransform: "uppercase" }}>
+              {slot ? `On ${DAY_FULL[day].toLowerCase()} · move to` : `Put on a day · ${weekLabel}`}
             </span>
-          )}
-          {inPlan ? (
-            <div style={{ display: "flex", alignItems: "center", gap: 10, background: SAKURA, borderRadius: R_PILL,
-              padding: "6px 8px", boxShadow: SHADOW_SOFT }}>
-              <button className="kg-ich-btn" onClick={onRemoveOne} aria-label="one day fewer"
-                style={{ width: 38, height: 38, borderRadius: "50%", border: "none", background: "rgba(255,255,255,.9)",
-                  color: AZUKI, fontSize: 20, fontWeight: 800, lineHeight: 1, cursor: "pointer" }}>–</button>
-              <span style={{ minWidth: "2.2ch", textAlign: "center", color: "#fff", fontSize: 15, fontWeight: 800,
-                fontVariantNumeric: "tabular-nums" }}>{count}</span>
-              <button className="kg-ich-btn" onClick={onAdd} disabled={!canAdd}
-                title={canAdd ? "One more day" : `Bento full (${MAX_DINNERS})`} aria-label="one more day"
-                style={{ width: 38, height: 38, borderRadius: "50%", border: "none",
-                  background: canAdd ? "rgba(255,255,255,.9)" : "rgba(255,255,255,.5)",
-                  color: canAdd ? SAKURA_DP : "#D8907F", fontSize: 20, fontWeight: 800, lineHeight: 1,
-                  cursor: canAdd ? "pointer" : "not-allowed" }}>+</button>
-            </div>
-          ) : (
-            <button className="kg-ich-btn" onClick={onAdd} disabled={!canAdd}
-              style={{ background: canAdd ? SAKURA : "#F3E6D6", border: "none", borderRadius: R_PILL,
-                color: canAdd ? "#fff" : "#C7A98F", fontSize: 15, fontWeight: 800, minHeight: 48,
-                padding: "12px 24px", boxShadow: canAdd ? SHADOW_SOFT : "none",
-                cursor: canAdd ? "pointer" : "not-allowed" }}>
-              {canAdd ? "Into my bento +" : `Bento full (${MAX_DINNERS})`}
+            {slot && (
+              <button className="kg-ich-btn" onClick={() => onRemoveDay(day)}
+                style={{ background: "#FFE9EC", border: "none", borderRadius: R_PILL, color: AZUKI, fontSize: 12.5,
+                  fontWeight: 800, minHeight: 34, padding: "6px 12px" }}>
+                Remove from {DAY_ABBR[day]}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: 5 }}>
+            {weekDays.map((d, i) => {
+              const here = slot ? i === day : onDays.includes(i);
+              const other = week[i] && !(week[i].id === r.id);
+              const otherTitle = other ? (byId(week[i].id)?.title || "") : "";
+              return (
+                <button key={i} className="kg-ich-btn" aria-pressed={here}
+                  title={here ? "" : other ? `${slot ? "Swap with" : "Replace"} "${otherTitle}"` : `${DAY_FULL[i].toLowerCase()} is free`}
+                  aria-label={`${slot ? "Move to" : "Put on"} ${DAY_FULL[i].toLowerCase()}${other ? ` (now: ${otherTitle})` : ""}`}
+                  onClick={() => { if (here) return; slot ? onMove(day, i) : onPlace(i, libServ); }}
+                  style={{ flex: 1, minWidth: 0, minHeight: 46, borderRadius: R_SM, padding: "4px 0",
+                    border: here ? "none" : `2px ${other ? "solid" : "dashed"} ${other ? LINE : BLUSH}`,
+                    background: here ? SAKURA : other ? "#FBF3E8" : "#fff", color: here ? "#fff" : other ? INK_SOFT : SAKURA_DP,
+                    display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1,
+                    fontSize: 11, fontWeight: 800, letterSpacing: "0.04em", opacity: todayIdx >= 0 && i < todayIdx && !here ? 0.55 : 1 }}>
+                  <span>{DAY_ABBR[i]}</span>
+                  <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.8 }}>{here ? "✓" : other ? "•" : String(d.getDate()).padStart(2, "0")}</span>
+                </button>
+              );
+            })}
+          </div>
+          {slot && src < 0 && day + 1 < DAYS && !week[day + 1] && (
+            <button className="kg-ich-btn" onClick={() => onSlot(w => setDay(w, day + 1, { id: r.id, servings: slot.servings, leftover: true }))}
+              style={{ background: "#E4F3F5", border: "none", borderRadius: R_PILL, color: RAMUNE_DP, fontSize: 13,
+                fontWeight: 800, minHeight: 40, padding: "8px 14px" }}>
+              ♻ Cook extra — {DAY_FULL[day + 1].toLowerCase()} eats the leftovers
             </button>
           )}
+          {slot && src >= 0 && (
+            <button className="kg-ich-btn" onClick={() => onSlot(w => setDay(w, day, { id: r.id, servings: slot.servings }))}
+              style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT, fontSize: 13,
+                fontWeight: 800, minHeight: 40, padding: "8px 14px" }}>
+              Cook it fresh on {DAY_ABBR[day]} instead of leftovers
+            </button>
+          )}
+          {!slot && onDays.length > 0 && (
+            <span style={{ fontSize: 12, fontWeight: 700, color: INK_SOFT }}>
+              Already on {onDays.map(i => DAY_ABBR[i]).join(" · ")} — tap another day to add it again.
+            </span>
+          )}
         </div>
+        )}
       </div>
     </div>
   );
@@ -3114,7 +3724,7 @@ function buildFloorplanSVG(route) {
 // ─── Store floorplan sheet — the shopping list along the real Jumbo Gent path ─
 // Ticks are the SAME persisted set as the SHOP checklist (checked/onToggle from
 // the parent), so a tick on the map survives closing the sheet AND a reload.
-function RouteSheet({ items, servings, checked, onToggle, onClose }) {
+function RouteSheet({ items, checked, onToggle, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -3140,7 +3750,7 @@ function RouteSheet({ items, servings, checked, onToggle, onClose }) {
               name ran underneath it and the last letters were unreadable */}
           <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}>🗺️ Walking route · Jumbo Foodmarkt Gent</div>
           <div style={{ fontSize: 13, opacity: .95, marginTop: 2 }}>
-            {route.total} items · {route.stops.length} {route.stops.length === 1 ? "stop" : "stops"} · {servings}p
+            {route.total} items · {route.stops.length} {route.stops.length === 1 ? "stop" : "stops"}
             {overig ? ` · ${overig.items.length} unknown ❓` : ""}
           </div>
         </div>
@@ -3165,7 +3775,7 @@ function RouteSheet({ items, servings, checked, onToggle, onClose }) {
                         <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`} style={{ minHeight: 46 }}>
                           <input type="checkbox" checked={on} onChange={() => onToggle(key)} />
                           <span className="kg-ich-gnm">{it.name}</span>
-                          {it.qty ? <span style={{ fontSize: 13, fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{fmtQty(it.qty)} {it.unit}</span> : null}
+                          {it.qty ? <span style={{ fontSize: 13, fontWeight: 800, color: SAKURA_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>{fmtAmount(it.qty, it.unit)}</span> : null}
                         </label>
                       </li>
                     );
@@ -3253,7 +3863,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   const [vals, setVals] = useState({});
   useEffect(() => {
     const seed = {};
-    for (const it of items || []) seed[keyOf(it)] = it.qty == null ? "" : String(it.qty);
+    for (const it of items || []) seed[keyOf(it)] = it.qty == null ? "" : String(Math.round(it.qty * 100) / 100);
     setVals(seed);
   }, [items]);
 
@@ -3268,7 +3878,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
       const raw = String(vals[keyOf(it)] ?? "").trim();
       const n = Number(raw);
       const qty = raw === "" || !Number.isFinite(n) || n <= 0 ? null : Math.round(n * 100) / 100;
-      return { name: it.name, unit: it.unit, qty, manual: it.manual };
+      return { key: keyOf(it), name: it.name, unit: it.unit, qty, manual: it.manual };
     });
     onConfirm(lines);
   }
@@ -3321,7 +3931,7 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   );
 }
 
-function PantrySheet({ items, today, onSet, onRemove, onAdd, onClose }) {
+function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -3440,7 +4050,7 @@ function PantrySheet({ items, today, onSet, onRemove, onAdd, onClose }) {
           ))}
 
           {stale.length > 0 && (
-            <button className="kg-ich-btn" onClick={() => stale.forEach(it => onRemove(stockKey(it.name, it.unit)))}
+            <button className="kg-ich-btn" onClick={() => onRemoveMany(stale.map(it => stockKey(it.name, it.unit)))}
               style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: "#B4552F",
                 fontSize: 13.5, fontWeight: 800, minHeight: 46, padding: "10px 18px" }}>
               ⏳ Throw out the {stale.length} past their shelf life

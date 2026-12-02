@@ -1,0 +1,97 @@
+/**
+ * shopping.js — the week's groceries, merged the way a person would merge them.
+ *
+ *   buildWeekList(week, byId, extras) → lines in BASE units, one per ingredient
+ *   lineKey(name, unit)               → the identity a line keeps (= pantry key)
+ *   displayName(raw)                  → "(s) Ui" → "Ui"
+ *   shareText(stops, title)           → the list as plain text for a message
+ *
+ * Per day, a recipe is scaled to the servings that day COOKS (its own plus any
+ * leftover days it feeds — see plan.js cookServings). Lines merge on the
+ * normalized name + canonical unit, so "250 gram bloem" and "0.5 kg Bloem" are
+ * one 750 g line and "1 stuk ui" + "(s) Ui 2 stuks" is one "3 stuk" line.
+ */
+import { normalize } from "./jumboRoute.js";
+import { canonUnit, toBase, fmtAmount } from "./units.js";
+import { cookServings } from "./plan.js";
+
+export function lineKey(name, unit) {
+  const raw = String(name ?? "").trim();
+  return `${normalize(raw) || raw.toLowerCase()}__${canonUnit(unit).unit}`;
+}
+
+// HelloFresh's plural markers and bracket notes are noise on a shopping list.
+export function displayName(raw) {
+  const s = String(raw ?? "")
+    .replace(/\((?:s|en|ken|len|tjes|nen|n)\)\s*/gi, "")
+    .replace(/[[\]]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return s ? s[0].toUpperCase() + s.slice(1) : s;
+}
+
+const round2 = (n) => Math.round(n * 100) / 100;
+
+/**
+ * week:   7 slots (plan.js)            byId:  id → recipe
+ * extras: [{name, unit, qty|null}]     hand-added lines (toothpaste, coffee)
+ * Returns lines sorted by name: { key, name, unit, qty|null, days:[i], from, manual? }
+ * qty null = nothing measurable asked ("naar smaak") — still a line to fetch.
+ */
+export function buildWeekList(week, byId, extras = []) {
+  const acc = new Map();
+  const cooks = cookServings(week);
+  (week || []).forEach((slot, day) => {
+    if (!slot || !cooks[day]) return;
+    const r = byId(slot.id);
+    if (!r) return;
+    const scale = cooks[day] / (Number(r.servings) || cooks[day] || 1);
+    for (const ing of r.ingredients || []) {
+      const name = String(ing?.name ?? "").trim();
+      if (!name) continue;
+      const n = Number(ing.qty);
+      const base = toBase(Number.isFinite(n) && n > 0 ? n * scale : null, ing.unit);
+      const key = lineKey(name, base.unit);
+      const cur = acc.get(key);
+      if (cur) {
+        if (base.qty != null) cur.qty = round2((cur.qty || 0) + base.qty);
+        cur.from += 1;
+        if (!cur.days.includes(day)) cur.days.push(day);
+      } else {
+        acc.set(key, { key, name: displayName(name), unit: base.unit,
+          qty: base.qty == null ? null : round2(base.qty), from: 1, days: [day] });
+      }
+    }
+  });
+  for (const it of extras || []) {
+    const name = String(it?.name ?? "").trim();
+    if (!name) continue;
+    const base = toBase(it?.qty, it?.unit);
+    const key = lineKey(name, base.unit);
+    const cur = acc.get(key);
+    if (cur) {
+      if (base.qty != null) cur.qty = round2((cur.qty || 0) + base.qty);
+      cur.extra = true; // a recipe also needs it — the hand line rides along
+    } else {
+      acc.set(key, { key, name, unit: base.unit, qty: base.qty == null ? null : round2(base.qty),
+        from: 0, days: [], manual: true, rawUnit: String(it?.unit ?? "").trim() });
+    }
+  }
+  return [...acc.values()].sort((a, b) => a.name.localeCompare(b.name, "nl"));
+}
+
+/** Plain-text list for a message / notes app, grouped by the walk-order stops. */
+export function shareText(stops, title, isChecked = () => false) {
+  const lines = [title, ""];
+  for (const s of stops || []) {
+    const open = s.items.filter((it) => !isChecked(it));
+    if (!open.length) continue;
+    lines.push(`${s.zone.emoji} ${s.zone.label}`);
+    for (const it of open) {
+      const amt = fmtAmount(it.qty, it.unit);
+      lines.push(`☐ ${it.name}${amt ? ` — ${amt}` : ""}`);
+    }
+    lines.push("");
+  }
+  return lines.join("\n").trim() + "\n";
+}
