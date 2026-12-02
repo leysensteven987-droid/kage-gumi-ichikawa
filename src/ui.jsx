@@ -49,14 +49,16 @@ export function useBusy() {
   return [busy, run];
 }
 
+// Light kawaii pills (no dark toast — Steven 02DEC26): cream for info + the undo offer, matcha for
+// a confirmation, blush for a failure. `btn` is the action button's fill.
 const TONE = {
-  info:  { bg: "#4B3B42", fg: "#FFF6EA", icon: "check",  accent: "#FFC2CE" },
-  ok:    { bg: "#3F7F55", fg: "#FFFFFF", icon: "check",  accent: "#DFF3E2" },
-  error: { bg: "#B5415E", fg: "#FFFFFF", icon: "alert",  accent: "#FFE3EA" },
+  info:  { bg: "#FFFDF9", fg: "#5B4750", icon: "check", accent: "#F26D8B", border: "#F0DFCD", btn: "#FF9DB2" },
+  ok:    { bg: "#EAF7EE", fg: "#3F7F55", icon: "check", accent: "#5FAE77", border: "#CDEBD6", btn: "#5FAE77" },
+  error: { bg: "#FFECEF", fg: "#B5415E", icon: "alert", accent: "#D65B78", border: "#FFC2CE", btn: "#D65B78" },
 };
 
 /**
- * The one toast, Futari's shape: a dark pill above the tab bar, an icon for its tone, and an
+ * The one toast, Futari's shape: a light pill above the tab bar, an icon for its tone, and an
  * optional action (Undo). Absolute inside the app root, so it sits right in both mounts. Several can
  * be live at once (a save warning while an undo is offered): `stack` lifts each one above the last.
  */
@@ -68,13 +70,13 @@ export function Toast({ tone = "info", icon, children, action, stack = 0, bottom
         margin: "0 auto", maxWidth: 520, display: "flex", alignItems: "center", gap: 10,
         background: t.bg, color: t.fg, fontSize: 14, fontWeight: 700, lineHeight: 1.35,
         borderRadius: 16, padding: action ? "8px 8px 8px 14px" : "11px 14px",
-        boxShadow: "0 10px 28px rgba(75,59,66,.32)", animation: "ichPop .2s ease" }}>
+        border: `1.5px solid ${t.border}`, boxShadow: "0 14px 34px rgba(206,150,116,.30)", animation: "ichPop .2s ease" }}>
       <Icon name={icon || t.icon} size={18} stroke={2.1} style={{ color: t.accent, verticalAlign: "middle" }} />
       <span className="kg-ich-clamp" style={{ flex: 1, minWidth: 0 }}>{children}</span>
       {action && (
         <button type="button" className="kg-ich-btn" onClick={action.run}
           style={{ flexShrink: 0, minHeight: 38, padding: "6px 14px", border: "none", borderRadius: 999,
-            background: "rgba(255,255,255,.16)", color: t.accent, fontSize: 13.5, fontWeight: 800,
+            background: t.btn, color: "#fff", fontSize: 13.5, fontWeight: 800,
             display: "inline-flex", alignItems: "center", gap: 6 }}>
           {action.icon && <Icon name={action.icon} size={16} stroke={2.1} />}{action.label}
         </button>

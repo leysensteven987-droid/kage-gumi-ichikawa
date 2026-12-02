@@ -43,11 +43,11 @@ the craft learned building Futari:
   `test/icons.test.mjs` fails if an emoji or kanji lands back in the chrome. Recipe content is untouched.
 - **Brand mark**: a sakura basket with a matcha sprig, drawn (`public/icon.svg`). After changing it run
   `node scripts/render-icons.mjs` (180 px iOS + 512 px maskable PNG) and bump the `?v=` on the icon URLs.
-- **Tab bar**: icon + label per job, and "add a recipe" as the raised round button in the middle.
-- **One toast** (`src/ui.jsx` `Toast`): failures red with an alert icon, confirmations matcha, undo dark.
+- **Tab bar**: icon + label per job, and "start a week plan" as the raised round button in the middle (Surprise me, or pick dishes yourself). Add a recipe lives in Recipes.
+- **One toast** (`src/ui.jsx` `Toast`): light pills — failures blush with an alert icon, confirmations matcha, undo cream.
 - **iPhone**: the app root follows the visual viewport, so sheets stay above the keyboard; pinch-zoom is
   allowed and every field is 16 px (iOS only auto-zooms smaller ones); nothing scrolls the page sideways.
-- **Dark mode**: the page ground and text on it go dark; cards stay cream islands by design.
+- **No dark mode, on purpose**: the cream ground stays in every phone theme (a dark ground behind the cream cards looked wrong, 02DEC26).
 
 ## Layout
 

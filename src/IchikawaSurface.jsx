@@ -1030,7 +1030,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [addErr, setAddErr]   = useState(null);    // inline error in the sheet
   const [addDup, setAddDup]   = useState(null);    // {id,title} the link collided with
   const [addNote, setAddNote] = useState(null);
-  const [addTone, setAddTone] = useState("ok"); // ok | info | error — the toast's colour + icon    // success toast
+  const [addTone, setAddTone] = useState("ok");
+  const [weekStartOpen, setWeekStartOpen] = useState(false); // the + button's sheet // ok | info | error — the toast's colour + icon    // success toast
   // ── Photo inbox: photographed recipe pages waiting to be turned into recipes.
   // Pure storage — nothing here calls an AI; a Claude Code session reads the queue
   // later and writes real recipes from it.
@@ -1580,6 +1581,31 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       setMode("lib");
     }
   }, [wide]);
+
+  // The + button: start planning a week (this or next) — either let Surprise me fill the empty
+  // days, or pick dishes yourself (the library opens with the first free day waiting).
+  const startWeek = useCallback((offset, how) => {
+    const wk = offset === 1 ? nextWk : thisWk;
+    const w = sanitizeWeek(planDoc.weeks[wk.key], servingsDefault);
+    setWeekStartOpen(false);
+    setWeekOffset(offset);
+    if (how === "pick") {
+      const d = firstEmptyDay(w, offset === 0 ? thisWk.todayIdx : 0);
+      setPickDay(d >= 0 ? d : null);
+      goPlanLibrary();
+      return;
+    }
+    setMode("plan");
+    if (how !== "surprise") return;
+    const pool = recipes.filter(r => !removedIds.has(r.id));
+    if (pool.length === 0) { flash("No recipes to pick from yet — add one in Recipes first.", 3500, "info"); return; }
+    if (w.every(Boolean)) { flash("That week is already full.", 3000, "info"); return; }
+    const favorites = new Set(pool.filter(r => r.favorite).map(r => r.id));
+    updateWeek(x => surpriseWeek({ week: x, pool, favorites, recentIds, catOf: id => catById.get(id) || "veg",
+      servings: servingsDefault }), wk.key);
+    setCookDay(null);
+    flash(`${offset === 1 ? "Next week" : "This week"} is planned — tap a day to change it`, 2600);
+  }, [nextWk, thisWk, planDoc, servingsDefault, recipes, removedIds, recentIds, catById, updateWeek, flash, goPlanLibrary]);
 
   const PANE = { maxWidth: 560, margin: "0 auto", padding: "18px 16px 30px",
     display: "flex", flexDirection: "column", gap: 18, animation: "ichFade .3s ease" };
@@ -2650,10 +2676,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
         .kg-ichikawa *{box-sizing:border-box;}
-        /* Dark mode (ported from Futari): only the page GROUND and text written directly on it turn
-           dark — the --kg-* veil tokens the G_* constants already read. Cards are fixed cream islands
-           with plum ink by design, so they read the same in both themes. */
-        @media(prefers-color-scheme:dark){.kg-ichikawa{--kg-bg-page:#221B20;--kg-text-body:#F6E9EE;--kg-text-muted:#C9B3BC;--kg-border:#3E3138;}}
+        /* No dark mode, on purpose (Steven 02DEC26): a dark ground behind the cream cards looked
+           wrong. The kawaii cream ground stays in every phone theme. */
         /* Vertical scrolling only: nothing moves the page sideways (Futari lesson). The strips that
            are MEANT to scroll sideways (week rail, chips, paw trail) are their own scrollers. */
         .kg-ichikawa{overscroll-behavior:none;}
@@ -2826,7 +2850,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
       {/* ── mode nav — thumb-reachable, persisted (phone only: the desk shows
              every job at once, so there is nothing to switch). Futari's shape: drawn
-             icon + label per job, and the one create action — add a recipe — as a
+             icon + label per job, and the one create action — start a week plan — as a
              raised round button in the middle, always one thumb away. ── */}
       {!wide && (
       <nav aria-label="Ichikawa modes" style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "flex-end", gap: 2,
@@ -2835,8 +2859,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {[...MODES.slice(0, 2), null, ...MODES.slice(2)].map(m => {
           if (!m) return (
             <div key="add" style={{ flex: "0 0 64px", display: "flex", justifyContent: "center" }}>
-              <button type="button" className="kg-ich-btn kg-ich-fab" aria-label="Add a recipe"
-                onClick={() => { setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true); }}
+              <button type="button" className="kg-ich-btn kg-ich-fab" aria-label="Start a week plan"
+                onClick={() => setWeekStartOpen(true)}
                 style={{ width: 56, height: 56, marginTop: -24, borderRadius: "50%", border: `4px solid ${CARD}`, padding: 0,
                   background: `linear-gradient(150deg, ${SAKURA}, ${SAKURA_DP})`, color: "#fff",
                   display: "grid", placeItems: "center", boxShadow: "0 8px 18px rgba(242,109,139,.42)" }}>
@@ -2885,6 +2909,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       ].filter(Boolean).map((t, i) => (
         <Toast key={t.k} tone={t.tone} icon={t.icon} action={t.action} stack={i} bottom={wide ? 24 : 100}>{t.body}</Toast>
       ))}
+
+      {/* ── start-a-week-plan sheet — the + button ── */}
+      {weekStartOpen && <WeekStartSheet
+        weeks={[thisWk, nextWk].map((wk, o) => ({ offset: o, label: o ? "Next week" : "This week", from: fmtD(wk.days[0]),
+          planned: sanitizeWeek(planDoc.weeks[wk.key]).filter(Boolean).length,
+          open: sanitizeWeek(planDoc.weeks[wk.key]).filter(s => !s).length }))}
+        initial={thisWk.todayIdx === 6 || sanitizeWeek(planDoc.weeks[thisWk.key]).slice(thisWk.todayIdx).every(Boolean) ? 1 : 0}
+        hasRecipes={recipes.some(r => !removedIds.has(r.id))}
+        onStart={startWeek} onClose={() => setWeekStartOpen(false)} />}
 
       {/* ── add-a-recipe sheet — link or photo ── */}
       {addOpen && <AddRecipeSheet url={addUrl} setUrl={setAddUrl} busy={addBusy} err={addErr} dup={addDup}
@@ -3491,6 +3524,95 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           )}
         </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// ─── Start-a-week-plan sheet — what the + in the tab bar opens ───────────────
+// Pick the week (this one, or next — next is preselected on Sunday or when the rest of this
+// week is already planned), then one tap: Surprise me fills the empty days, or "Pick dishes
+// myself" opens the library with the first free day waiting.
+function WeekStartSheet({ weeks, initial, hasRecipes, onStart, onClose }) {
+  const [offset, setOffset] = useState(initial);
+  useEffect(() => {
+    const onKey = e => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const wk = weeks[offset];
+  const full = wk.open === 0;
+  const big = (bg, fg) => ({ display: "flex", alignItems: "center", gap: 14, width: "100%", textAlign: "left", border: "none",
+    borderRadius: R_LG, padding: "14px 16px", minHeight: 72, background: bg, color: fg, boxShadow: SHADOW_SOFT });
+  return (
+    <div onClick={onClose} className="kg-ich-overlay" style={{ position: "absolute", inset: 0, zIndex: 86, background: "rgba(75,59,66,.42)",
+      display: "flex", alignItems: "flex-end", justifyContent: "center", animation: "ichFade .18s ease" }}>
+      <div onClick={e => e.stopPropagation()} role="dialog" aria-label="Start a week plan" className="kg-ich-sheet"
+        style={{ width: "100%", maxWidth: 520, maxHeight: "92%", background: CARD,
+          borderRadius: `${R_LG}px ${R_LG}px 0 0`, overflow: "hidden", display: "flex", flexDirection: "column",
+          animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
+        <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, color: "#fff" }}>
+          <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
+          <CloseButton onClick={onClose} />
+          <div style={{ display: "flex", alignItems: "center", gap: 12, paddingRight: 48 }}>
+            <span style={{ width: 46, height: 46, flexShrink: 0, borderRadius: "50%", display: "grid", placeItems: "center", background: "rgba(255,255,255,.28)" }}>
+              <Icon name="plan" size={26} stroke={2} style={{ verticalAlign: "middle" }} />
+            </span>
+            <div>
+              <div style={{ fontFamily: F_DISPLAY, fontSize: 19, fontWeight: 800, lineHeight: 1.2 }}>Start a week plan</div>
+              <div style={{ fontSize: 12.5, opacity: .95, marginTop: 2, fontWeight: 600 }}>Pick the week, then fill it in one tap</div>
+            </div>
+          </div>
+        </div>
+        <div style={{ overflowY: "auto", padding: "16px 16px calc(18px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", gap: 12 }}>
+          <div role="tablist" aria-label="Which week" style={{ display: "flex", gap: 6, background: "#fff", borderRadius: R_PILL, padding: 4, boxShadow: SHADOW_SOFT }}>
+            {weeks.map(w => {
+              const on = w.offset === offset;
+              return (
+                <button key={w.offset} role="tab" aria-selected={on} className="kg-ich-btn" onClick={() => setOffset(w.offset)}
+                  style={{ flex: 1, border: "none", borderRadius: R_PILL, minHeight: 48, padding: "6px 8px",
+                    background: on ? SAKURA : "transparent", color: on ? "#fff" : INK_SOFT, fontWeight: 800, lineHeight: 1.2 }}>
+                  <span style={{ display: "block", fontSize: 14 }}>{w.label}</span>
+                  <span style={{ display: "block", fontSize: 11, opacity: .9 }}>from {w.from} · {w.planned}/7 planned</span>
+                </button>
+              );
+            })}
+          </div>
+          {full ? (
+            <>
+              <p style={{ margin: "4px 2px", fontSize: 14, color: INK_SOFT, lineHeight: 1.5 }}>
+                {wk.label} is already planned. Open it to swap a day, or pick the other week.
+              </p>
+              <button className="kg-ich-btn" onClick={() => onStart(offset, "open")} style={big("#fff", INK)}>
+                <Icon name="next" size={26} stroke={2} style={{ color: SAKURA_DP }} />
+                <span style={{ fontSize: 15.5, fontWeight: 800 }}>Open {wk.label.toLowerCase()}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="kg-ich-btn" onClick={() => onStart(offset, "surprise")} disabled={!hasRecipes}
+                style={{ ...big(`linear-gradient(150deg, ${SAKURA}, ${AZUKI})`, "#fff"), opacity: hasRecipes ? 1 : .55,
+                  boxShadow: "0 8px 18px rgba(214,91,120,.30)" }}>
+                <Icon name="dice" size={30} stroke={1.9} />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 15.5, fontWeight: 800 }}>Surprise me</span>
+                  <span style={{ display: "block", fontSize: 12.5, fontWeight: 600, opacity: .95 }}>
+                    Fill the {wk.open} empty {wk.open === 1 ? "day" : "days"} — favourites first, nothing from the last two weeks
+                  </span>
+                </span>
+              </button>
+              <button className="kg-ich-btn" onClick={() => onStart(offset, "pick")} disabled={!hasRecipes}
+                style={{ ...big("#fff", INK), opacity: hasRecipes ? 1 : .55 }}>
+                <Icon name="book" size={28} stroke={1.9} style={{ color: MATCHA_DP }} />
+                <span style={{ flex: 1, minWidth: 0 }}>
+                  <span style={{ display: "block", fontSize: 15.5, fontWeight: 800 }}>Pick dishes myself</span>
+                  <span style={{ display: "block", fontSize: 12.5, fontWeight: 600, color: INK_SOFT }}>Your recipes open with the first free day waiting</span>
+                </span>
+              </button>
+              {!hasRecipes && <p style={{ margin: "2px", fontSize: 13, color: INK_SOFT }}>No recipes yet — add one in Recipes first.</p>}
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
