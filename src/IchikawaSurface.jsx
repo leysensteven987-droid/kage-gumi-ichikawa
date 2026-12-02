@@ -2769,10 +2769,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <span style={{ fontFamily: F_DISPLAY, fontSize: 17, fontWeight: 800, letterSpacing: 0.4, color: INK, whiteSpace: "nowrap" }}>
               Ichi<span style={{ color: MATCHA_DP }}>kawa</span>
             </span>
-            <span style={{ fontSize: 8.5, fontWeight: 800, letterSpacing: "0.2em", color: MATCHA_DP, flexShrink: 0,
-              border: `2px solid ${MATCHA}`, borderRadius: R_PILL, padding: "1px 7px", background: "#fff" }}>
-              PERSONAL
-            </span>
           </div>
           <span className="kg-ich-clamp1" style={{ fontSize: 11, color: INK_SOFT, fontWeight: 600 }}>
             Market Scout · {loaded ? `${recipes.length} recipes` : "loading…"}
