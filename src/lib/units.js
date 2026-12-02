@@ -66,7 +66,7 @@ function kitchenNumber(n) {
   for (const [v, glyph] of FRACTIONS) {
     if (Math.abs(rest - v) < 0.04) return whole ? `${whole}${glyph}` : glyph;
   }
-  return String(round(n, 2));
+  return String(round(n, n >= 10 ? 1 : 2));
 }
 
 /**
@@ -80,6 +80,6 @@ export function fmtAmount(qty, unit) {
   const label = unit == null || unit === "null" ? "" : String(unit).trim();
   if (u === "g") return n >= 1000 ? `${round(n / 1000, 2)} kg` : `${Math.round(n)} g`;
   if (u === "ml") return n >= 1000 ? `${round(n / 1000, 2)} l` : `${Math.round(n)} ml`;
-  const num = n >= 10 ? String(Math.round(n * 10) / 10) : kitchenNumber(n);
+  const num = kitchenNumber(n); // 10.5 stuk reads "10½ stuk", like ½ does
   return label ? `${num} ${label}` : num;
 }

@@ -1,38 +1,13 @@
 // API tests: a real server on a free port against a throwaway data folder.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { boot } from "./_boot.mjs";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-let proc, base, dir;
-
-before(async () => {
-  dir = mkdtempSync(path.join(tmpdir(), "ichikawa-test-"));
-  proc = spawn(process.execPath, [path.join(ROOT, "server", "index.js")], {
-    env: { ...process.env, ICHIKAWA_DATA_DIR: dir, ICHIKAWA_PORT: "0", LOCK_PASSPHRASE: "" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  base = await new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error("server did not start")), 15000);
-    let buf = "";
-    proc.stdout.on("data", (d) => {
-      buf += d;
-      const m = buf.match(/:(\d{2,5})\b/);
-      if (m && /listen|running|http/i.test(buf)) { clearTimeout(t); resolve(`http://127.0.0.1:${m[1]}`); }
-    });
-    proc.on("exit", (c) => reject(new Error(`server exited ${c}`)));
-  });
-});
-after(() => { proc?.kill(); try { rmSync(dir, { recursive: true, force: true }); } catch {} });
-
-const j = async (method, url, body) => {
-  const res = await fetch(base + url, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
-  return { status: res.status, data: await res.json().catch(() => null) };
-};
+let srv, dir, j;
+before(async () => { srv = await boot(); dir = srv.dir; j = srv.call; });
+after(() => srv?.stop());
 
 test("health answers", async () => {
   const { status, data } = await j("GET", "/api/health");

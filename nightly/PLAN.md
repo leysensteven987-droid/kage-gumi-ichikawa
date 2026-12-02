@@ -33,8 +33,8 @@ login with the sibling apps. Release-ready when all of these hold:
 
 ## REL — public release lane
 
-- [~] **REL-01** Test harness and a public health probe. `[next]`
-  - **02DEC26 (revision):** `npm test` exists (`test/*.test.mjs`, node --test): lib maths + a server booted on port 0 against a temp `ICHIKAWA_DATA_DIR`; covers health, plan, history, recipe favorite/keep/remove. `GET /api/health` is live before the lock. **Left:** recipes add, pantry + shopping round-trips, ingredients PUT, photo routes, lock gate (locked → 401, unlocked → 200).
+- [x] **REL-01** Test harness and a public health probe. `[next]`
+  - **02DEC26:** `npm test` (`test/*.test.mjs`, helper `test/_boot.mjs`: server on port 0, temp `ICHIKAWA_DATA_DIR`, Claude key emptied). Every route hit at least once, plus the lock gate (401 JSON, public health/icons, wrong/right passphrase, forged cookie). `GET /api/health` is live before the lock. Not covered: the add-by-link happy path (needs the network) and photo→recipe past the no-key refusal (needs Claude).
   - Add `npm test` (`node --test`, no new framework) with a helper that boots the Express app on an ephemeral port against a temp data dir.
   - First tests: recipes list/add/remove, pantry and shopping round-trips, lock gate (locked → 401 JSON, unlocked → 200).
   - Add `GET /api/health` → `{ ok, service, version }` that answers BEFORE the lock (no data in it); add it to the night smoke later.

@@ -33,6 +33,8 @@ test("units: display reads like a shopping list", () => {
   assert.equal(fmtAmount(300, "g"), "300 g");
   assert.equal(fmtAmount(750, "ml"), "750 ml");
   assert.equal(fmtAmount(1.5, "stuk"), "1½ stuk");
+  assert.equal(fmtAmount(10.5, "stuk"), "10½ stuk");
+  assert.equal(fmtAmount(12.42, "el"), "12.4 el");
   assert.equal(fmtAmount(null, "g"), "");
 });
 

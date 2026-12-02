@@ -148,6 +148,10 @@ Two behaviours worth knowing before writing a second client:
   So one edit from the Android app converts the whole library from seed to corpus. That
   is intended, not a bug, but it means "edit one recipe" is a bigger write than it looks.
 - **Ids are path-checked.** Every `:id` route rejects `/`, `\` and `..` with a `400`.
+- **Ingredient lines are repaired on read.** A line like `{ name: "½ stuk(s) Ui", qty: null }`
+  (the importer missed the amount) is served as `{ name: "Ui", qty: 0.5, unit: "stuk" }` —
+  `src/lib/ingredients.js`, applied in the loader only when the line has no qty/unit of its
+  own. Files on disk are not rewritten; an edit saved from the app stores the clean form.
 - **The pantry is whole-list PUT, and matching is fuzzy on purpose.** It is one small
   single-user file, so replacing the array is simpler and race-free enough. A client must
   match a pantry line to a recipe ingredient the way `src/lib/pantry.js` does — the route

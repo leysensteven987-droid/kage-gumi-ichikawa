@@ -21,6 +21,7 @@ import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
 import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
+import { fixRecipe } from "../src/lib/ingredients.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -103,12 +104,14 @@ function loadIchikawaRecipes() {
   } catch {}
   // Soft-removed recipes (keep:false, set via POST .../remove) stay excluded so a cull
   // persists across reloads. Seed recipes / anything without a keep field are kept.
-  if (recipes.length) return { recipes: recipes.filter((r) => r.keep !== false), source: "corpus" };
+  // fixRecipe: lines like "½ stuk(s) Ui" with no qty get their amount back out of
+  // the name (src/lib/ingredients.js) — at read time, the files stay as captured.
+  if (recipes.length) return { recipes: recipes.filter((r) => r.keep !== false).map(fixRecipe), source: "corpus" };
   // 2) committed seed fallback (may be {recipes:[...]} or a bare array)
   try {
     const seed = JSON.parse(readFileSync(SEED_FILE, "utf8"));
     const arr = Array.isArray(seed?.recipes) ? seed.recipes : Array.isArray(seed) ? seed : [];
-    return { recipes: arr.filter((r) => r.keep !== false), source: "seed" };
+    return { recipes: arr.filter((r) => r.keep !== false).map(fixRecipe), source: "seed" };
   } catch {}
   return { recipes: [], source: "empty" };
 }
