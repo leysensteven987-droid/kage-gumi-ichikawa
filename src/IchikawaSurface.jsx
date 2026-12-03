@@ -1007,6 +1007,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // OWN key so the phone's persisted `mode` is never disturbed by desktop use.
   const [deskSide, setDeskSide] = useState(() => (lsRead(LS.deskSide, "shop") === "cook" ? "cook" : "shop"));
   useEffect(() => { lsWrite(LS.deskSide, deskSide); }, [deskSide]);
+  // Phone status bar matches what's under it (Raiden's move): the matcha band on the phone's
+  // Plan screen, the cream ground everywhere else. Embedded in KG the page isn't ours — leave it.
+  useEffect(() => {
+    if (embedded) return;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", !wide && mode === "plan" ? "#3F8F5A" : RICE);
+  }, [embedded, wide, mode]);
 
   // ── Session state (not persisted)
   // The recipe sheet: which recipe, and — when opened from a day card — which
@@ -2216,6 +2222,62 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }
 
   // The phone PLAN page — pure week builder now (the library moved to its own 皿 tab).
+  // Pantry jar + back to Kage-gumi — in the slim header, or on the band's top row.
+  function renderHeadButtons() {
+    return (
+      <>
+        <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
+          style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
+            color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap",
+            display: "inline-flex", alignItems: "center", gap: 5 }}>
+          <Icon name="jar" size={19} stroke={2} />{pantry.length ? pantry.length : ""}
+        </button>
+        {onExit && (
+          <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
+            style={{ width: 38, height: 38, borderRadius: "50%", background: "#fff", border: "none",
+              color: MATCHA_DP, fontSize: 17, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, display: "grid", placeItems: "center", padding: 0 }}>
+            <Icon name="back" size={20} stroke={2.2} />
+          </button>
+        )}
+      </>
+    );
+  }
+
+  // The matcha band (Raiden's sky band, Ichikawa's colours): where this week stands and the one
+  // thing to do next. The drawn basket sits on the right where Raiden's cloud does. Plan screen only.
+  // `buttons` puts pantry + back on its top row — on the phone the band replaces the slim header.
+  function renderBand({ buttons }) {
+    const planned = thisWeek.filter(Boolean).length;
+    const open = DAYS - planned;
+    const big = !loaded ? "…"
+      : planned === 0 ? "Nothing planned yet"
+      : open === 0 ? "Your week is planned"
+      : `${open} ${open === 1 ? "evening" : "evenings"} to plan`;
+    return (
+      <header className="kg-ich-band">
+        <span className="kg-ich-band-mark" aria-hidden="true"><Mark size={124} /></span>
+        {/* phone only: on the desk the slim header above already carries the wordmark + buttons */}
+        {buttons && (
+          <div className="mark">
+            <span>Ichikawa</span>
+            <span style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10 }}>{renderHeadButtons()}</span>
+          </div>
+        )}
+        <div className="lbl">Week {thisWk.week}{loaded && planned ? ` · ${planned} of ${DAYS} dinners planned` : " · your dinners"}</div>
+        <div className="big">{big}</div>
+        {loaded && open === 0 ? (
+          <button type="button" className="kg-ich-btn kg-ich-band-btn" onClick={() => { setMode("shop"); setDeskSide("shop"); }}>
+            <Icon name="basket" size={18} stroke={2.2} />See the groceries
+          </button>
+        ) : (
+          <button type="button" className="kg-ich-btn kg-ich-band-btn" onClick={() => setWeekStartOpen(true)} disabled={!loaded}>
+            <Icon name="plus" size={18} stroke={2.4} />{planned ? "Plan the rest" : "Start a week plan"}
+          </button>
+        )}
+      </header>
+    );
+  }
+
   function renderPlan() {
     return (
       <div style={PANE}>
@@ -2693,6 +2755,21 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         .kg-ich-bob{animation:ichBob 4s ease-in-out infinite;transform-origin:center;}
         .kg-ich-stamp{animation:ichStamp .35s ease;}
         .kg-ich-card{transition:box-shadow .18s ease, transform .15s ease;}
+        /* matcha band — Raiden's sky band in Ichikawa's colours: deepest behind the text, lightest behind the basket */
+        .kg-ich-band{position:relative;overflow:hidden;color:#fff;padding:22px 20px 24px;display:grid;gap:6px;justify-items:start;
+          background:linear-gradient(115deg,#3F8F5A 0%,#5FAE77 50%,#A9DDB4 100%);}
+        .kg-ich-band > *{position:relative;z-index:1;}
+        .kg-ich-band .kg-ich-band-mark{position:absolute;z-index:0;right:-4px;bottom:-6px;pointer-events:none;
+          filter:drop-shadow(0 8px 14px rgba(30,80,45,.30));}
+        .kg-ich-band .mark{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;font-family:${F_DISPLAY};font-weight:800;font-size:17px;letter-spacing:.4px;margin-bottom:2px;}
+        .kg-ich-band .big,.kg-ich-band .lbl{max-width:calc(100% - 118px);text-shadow:0 1px 2px rgba(30,80,45,.25);}
+        .kg-ich-band .lbl{opacity:.95;font-size:15px;font-weight:700;}
+        .kg-ich-band .big{font-family:${F_DISPLAY};font-size:clamp(30px,8.5vw,40px);font-weight:800;line-height:1.08;letter-spacing:-.3px;}
+        .kg-ich-band-btn{margin-top:8px;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 16px;border:0;border-radius:${R_PILL}px;
+          background:#fff;color:${ACCENT_DP};font-size:15px;font-weight:800;box-shadow:0 6px 14px rgba(30,80,45,.22);white-space:nowrap;}
+        .kg-ich-band-btn:disabled{opacity:.6;cursor:default;}
+        @media (min-width:600px){.kg-ich-band{border-radius:0 0 ${R_LG}px ${R_LG}px;}}
+        .kg-ich-desk .kg-ich-band{border-radius:0;}
         .kg-ich-btn{transition:transform .12s ease, filter .12s ease, background .15s ease, color .15s ease;cursor:pointer;font-family:inherit;}
         .kg-ich-btn:active{transform:scale(.95);}
         .kg-ich-btn:focus-visible{outline:3px solid ${RAMUNE};outline-offset:2px;}
@@ -2759,7 +2836,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           .kg-ich-card,.kg-ich-btn,.kg-ich-chip,.kg-ich-day{transition:none;}}
       `}</style>
 
-      {/* ── compact header — drawn basket mark + wordmark, week stamp, pantry, scout, exit ── */}
+      {/* ── compact header — drawn basket mark + wordmark, week stamp, pantry, exit. On the phone's
+             Plan screen the matcha band (renderBand) stands in for it. ── */}
+      {(wide || mode !== "plan") && (
       <header style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "center", gap: 12,
         padding: "10px 16px", borderBottom: `1px solid ${LINE}`,
         background: "linear-gradient(160deg,#FFFDFB,#FFF0E4)", boxShadow: SHADOW_SOFT }}>
@@ -2771,7 +2850,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </span>
           </div>
           <span className="kg-ich-clamp1" style={{ fontSize: 11, color: INK_SOFT, fontWeight: 600 }}>
-            Market Scout · {loaded ? `${recipes.length} recipes` : "loading…"}
+            {loaded ? `${recipes.length} recipes` : "loading…"}
           </span>
         </div>
         <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: 10, flexShrink: 0 }}>
@@ -2781,28 +2860,17 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               WEEK {weekNr}
             </span>
           )}
-          <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
-            style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
-              color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap",
-              display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Icon name="jar" size={19} stroke={2} />{pantry.length ? pantry.length : ""}
-          </button>
-          <Mascot type="panda" size={38} />
-          {onExit && (
-            <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
-              style={{ width: 38, height: 38, borderRadius: "50%", background: "#fff", border: "none",
-                color: MATCHA_DP, fontSize: 17, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, display: "grid", placeItems: "center", padding: 0 }}>
-              <Icon name="back" size={20} stroke={2.2} />
-            </button>
-          )}
+          {renderHeadButtons()}
         </div>
       </header>
+      )}
 
       {wide ? (
         /* ── the management desk — plan · library · shop/cook side panel ── */
         <div className="kg-ich-desk">
           {/* 献 plan column — build the week */}
           <div className="kg-ich-desk-col">
+            {renderBand({ buttons: false })}
             <div style={DESK_PANE}>
               {renderOffline()}
               {renderTonight()}
@@ -2842,7 +2910,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       ) : (
         /* ── mode pane — each mode is its own one-thumb page ── */
         <div ref={mainRef} style={{ flex: 1, minHeight: 0, overflowY: "auto" }}>
-          {mode === "plan" ? renderPlan()
+          {mode === "plan" ? <>{renderBand({ buttons: true })}{renderPlan()}</>
             : mode === "lib" ? <div style={PANE}>{renderLibrary()}</div>
             : mode === "shop" ? renderShop()
             : renderKook()}
