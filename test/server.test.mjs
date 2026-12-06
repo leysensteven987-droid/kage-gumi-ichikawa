@@ -57,3 +57,15 @@ test("favorite and keep (undo remove) persist on a recipe", async () => {
   assert.ok(existsSync(file));
   assert.equal(JSON.parse(readFileSync(file, "utf8")).favorite, true);
 });
+
+test("regulars round-trip sanitized, dedupe on the line key, bad body is 400", async () => {
+  assert.deepEqual((await j("GET", "/api/regulars")).data.items, []);
+  const put = await j("PUT", "/api/regulars", { items: [
+    { name: "Melk", unit: "l", qty: 2 }, { name: "melk", unit: "ml", qty: 500 }, { name: "Koffie", unit: "", qty: "" }, { name: "" },
+  ] });
+  assert.equal(put.status, 200);
+  const got = (await j("GET", "/api/regulars")).data.items;
+  assert.deepEqual(got, [{ name: "Melk", unit: "l", qty: 2 }, { name: "Koffie", unit: "", qty: null }]);
+  assert.ok(existsSync(path.join(dir, "regulars.json")));
+  assert.equal((await j("PUT", "/api/regulars", { items: "nope" })).status, 400);
+});

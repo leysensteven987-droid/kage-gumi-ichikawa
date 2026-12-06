@@ -29,6 +29,8 @@ import { buildWeekList, lineKey, displayName, shareText, parseBulkList } from ".
 import { Icon, Mark, zoneIcon } from "./icons.jsx";
 import { iconMarkup } from "./iconGlyphs.js";
 import { Toast, CloseButton, useViewportPin } from "./ui.jsx";
+import RegularsSheet from "./RegularsSheet.jsx";
+import { upsertRegular, removeRegular, preTicked } from "./lib/regulars.js";
 
 /* ──────────────────────────────────────────────────────────────────────────
    ICHIKAWA · 市川 · MARKET SCOUT   (kage-gumi personal operative)
@@ -388,6 +390,7 @@ const LS = {
   deskSide: "kg-ich-desk-side", // desktop-only: which job the side panel shows
   pantry:   "kg-ich-pantry",    // offline mirror of the server's pantry.json
   shopping: "kg-ich-shopping",  // offline mirror of the server's shopping.json
+  regulars: "kg-ich-regulars",  // offline mirror of the server's regulars.json
   cooked:   "kg-ich-cooked",    // week slots already drawn down from the pantry
 };
 function lsRead(key, fallback) {
@@ -1020,16 +1023,47 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     saveShopping(cur => removeShoppingLine(cur, name, unit));
   }, [saveShopping]);
 
+  // ── Regulars — the standing list (src/lib/regulars.js, RegularsSheet.jsx).
+  // Same server-owned + localStorage-mirror pattern as the extras above.
+  const [regulars, setRegulars] = useState(() => {
+    const v = lsRead(LS.regulars, []);
+    return Array.isArray(v) ? v : [];
+  });
+  const regularsRef = useRef(regulars);
+  const [regularsOpen, setRegularsOpen] = useState(null); // { judge } while the sheet is open
+  const loadRegulars = useCallback(() => {
+    return API_GET("/api/regulars")
+      .then(d => { if (Array.isArray(d?.items)) { regularsRef.current = d.items; setRegulars(d.items); lsWrite(LS.regulars, d.items); } })
+      .catch(() => {});
+  }, []);
+  const saveRegulars = useCallback(upd => {
+    const next = typeof upd === "function" ? upd(regularsRef.current) : upd;
+    regularsRef.current = next;
+    setRegulars(next);
+    lsWrite(LS.regulars, next);
+    fetch("/api/regulars", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: next }),
+    })
+      .then(r => { if (!r.ok) throw new Error(String(r.status)); setShoppingErr(null); })
+      .catch(() => {
+        setShoppingErr("Regulars saved on this phone — the server didn't answer.");
+        setTimeout(() => setShoppingErr(null), 3500);
+      });
+    return next;
+  }, []);
+
   // Load everything server-owned on mount, and again whenever the app comes
   // back to the foreground — that is how the laptop's Sunday planning shows up
   // on the phone that was already open in a pocket.
   useEffect(() => {
-    const all = () => { pullPlan(); loadPantry(); loadShopping(); loadHistory(); };
+    const all = () => { pullPlan(); loadPantry(); loadShopping(); loadRegulars(); loadHistory(); };
     all();
     const onVis = () => { if (document.visibilityState === "visible") all(); };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [pullPlan, loadPantry, loadShopping, loadHistory]);
+  }, [pullPlan, loadPantry, loadShopping, loadRegulars, loadHistory]);
 
   // ── Desktop desk — ONE JS breakpoint. Below it the phone shell renders
   // exactly as before; above it the same pieces rearrange into three columns.
@@ -1619,6 +1653,17 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     saveShopping(cur => lines.reduce((acc, l) => addShoppingLine(acc, l), cur));
     flash(lines.length === 1 ? `${lines[0].name} added` : `${lines.length} items added`, 2000);
   }, [saveShopping, flash]);
+  // Open the regulars as a tick list. judge() says why a line starts unticked:
+  // this week already buys it, or the kitchen covers it (lib/regulars.js preTicked).
+  const openRegulars = useCallback(() => {
+    const onList = new Set(toBuy.map(it => keyOf(it)));
+    const judge = r => {
+      if (preTicked([r], { pantry, onList }).size) return null;
+      const [line] = buildWeekList([], () => null, [r]);
+      return line && onList.has(line.key) ? "ON THE LIST" : "IN THE KITCHEN";
+    };
+    setRegularsOpen({ judge });
+  }, [toBuy, pantry]);
 
   // End of the trip. "Put away" opens a sheet so you can set the weight you
   // *actually* bought (blank = "have some") before it lands in the pantry.
@@ -2448,6 +2493,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
             <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany} />
           </div>
+          <button className="kg-ich-btn" onClick={openRegulars} aria-label="Add from your regulars"
+            style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: ACCENT_DP,
+              fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
+            <I n="repeat" />Regulars{regulars.length ? ` · ${regulars.length}` : ""}
+          </button>
           {total > 0 && (
             <button className="kg-ich-btn" onClick={() => shareList(false)} aria-label="Share or copy the shopping list"
               style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: RAMUNE_DP,
@@ -3271,6 +3321,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         onClose={() => setShowPantry(false)} />}
 
       {/* ── put-away sheet — confirm the weight you actually bought ── */}
+      {/* ── regulars — the standing list, ticked onto this week's extras ── */}
+      {regularsOpen && <RegularsSheet items={regulars} judge={regularsOpen.judge}
+        onAdd={lines => { addMany(lines); setRegularsOpen(null); }}
+        onUpsert={line => saveRegulars(cur => upsertRegular(cur, line))}
+        onRemove={key => saveRegulars(cur => removeRegular(cur, key))}
+        onClose={() => setRegularsOpen(null)} />}
+
       {putAwayItems && <PutAwaySheet items={putAwayItems}
         onConfirm={confirmPutAway} onClose={() => setPutAwayItems(null)} />}
     </div>

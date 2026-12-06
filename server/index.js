@@ -22,6 +22,7 @@ import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
 import { fixRecipe } from "../src/lib/ingredients.js";
+import { sanitizeRegulars } from "../src/lib/regulars.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
@@ -645,6 +646,37 @@ app.put("/api/shopping", (req, res) => {
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save shopping list" });
+  }
+});
+
+// ─── Regulars — the standing list (milk, coffee, toothpaste) ─────────────────
+// Edited by hand, never emptied by a shop; the shopping screen copies ticked
+// lines onto the extras above. Same whole-array GET/PUT contract, one shared
+// gate (src/lib/regulars.js) for server and client.
+const REGULARS_FILE = path.join(DATA_DIR, "regulars.json");
+
+function readRegulars() {
+  try {
+    const raw = JSON.parse(readFileSync(REGULARS_FILE, "utf8"));
+    return sanitizeRegulars(Array.isArray(raw) ? raw : raw?.items) || [];
+  } catch {
+    return [];
+  }
+}
+
+app.get("/api/regulars", (_req, res) => {
+  const items = readRegulars();
+  res.json({ items, count: items.length });
+});
+
+app.put("/api/regulars", (req, res) => {
+  const items = sanitizeRegulars(req.body?.items);
+  if (!items) return res.status(400).json({ error: "invalid regulars" });
+  try {
+    writeJsonAtomic(REGULARS_FILE, { items, updated: new Date().toISOString() });
+    return res.json({ ok: true, items });
+  } catch {
+    return res.status(500).json({ error: "failed to save regulars" });
   }
 });
 
