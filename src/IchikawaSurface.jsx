@@ -1,4 +1,5 @@
 /**
+ * @vibe-author STLE @version 16 @date 06DEC26 @comment Zoomen uit voor de hele app (knijpen en dubbeltikken) — alleen het grondplan zoomt nog, met twee vingers knijpen, slepen om te verschuiven en dubbeltikken om te wisselen
  * @vibe-author STLE @version 15 @date 06DEC26 @comment Boodschappenlijst — lijst in bulk toevoegen (plakken, één per regel), dag-chips tonen de echte datum (7/12), items naar een andere gang slepen (onthouden per item, gesynchroniseerd), lijst opgebouwd als gangkaarten zoals het grondplan met een + per gang
  * @vibe-author STLE @version 14 @date 02DEC26 @comment Futari-lessen overgenomen — eigen getekende iconen i.p.v. emoji en kanji (icons.jsx), nieuw merk (mandje met blad) + PNG-iconen, tabbalk met iconen en een ronde + in het midden, één toast-vorm met ongedaan maken, sheets blijven boven het iPhone-toetsenbord, zoomen mag weer (velden 16 px), donkere modus voor de achtergrond
  * @vibe-author STLE @version 13 @date 02DEC26 @comment Revisie — weekplan per dag (dag kiezen, lege dagen, verplaatsen, restjes-dag) en gesynchroniseerd tussen gsm en laptop; porties per dag + recept-editor die herschaalt en dezelfde hoeveelheden toont als de kaart; boodschappenlijst voegt g/kg en ml/l samen, "toch nodig", lijst delen; kookmodus met dagkeuze, staptimers en scherm-aan; favorieten + kookgeschiedenis (Verras me kiest favorieten en slaat recent gegeten over)
@@ -1083,6 +1084,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const mainRef = useRef(null); // the mode scroll pane — reset scroll on mode switch
   const rootRef = useRef(null); // the fixed app root — pinned to the visual viewport (keyboard-safe sheets)
   useViewportPin(rootRef, !embedded);
+  useNoPageZoom(rootRef); // the app never zooms; the floorplan has its own pinch-zoom (ZoomPane)
   const searchRef = useRef(null); // desktop '/': focus the library search
 
   // Desktop-only keyboard: '/' focuses search, S / K flips the side panel.
@@ -2865,9 +2867,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         backgroundImage: `radial-gradient(${G_DOTS} 1.6px, transparent 1.7px)`,
         backgroundSize: "24px 24px",
         color: G_TEXT, fontFamily: F_ROUND, lineHeight: 1.5,
-        /* scroll and pinch-zoom yes (zooming is an accessibility need), double-tap zoom no.
-           iOS auto-zooms only on a focused field under 16px — every field is 16px, so no lock. */
-        touchAction: "manipulation",
+        /* scroll yes, page zoom no (Steven 06DEC26: only the floorplan zooms — see ZoomPane).
+           pan-x pan-y drops pinch AND double-tap zoom; fields stay 16px so iOS never auto-zooms on focus. */
+        touchAction: "pan-x pan-y",
         WebkitFontSmoothing: "antialiased" }}>
       <style>{`
         /* Self-hosted (latin subset) for offline PWA — was a Google-Fonts @import. */
@@ -4077,6 +4079,119 @@ function buildFloorplanSVG(route) {
   return svg + "</svg>";
 }
 
+// ─── No page zoom — the whole app stays at 1× ────────────────────────────────
+// iOS Safari ignores user-scalable=no in the viewport meta, so pinch is also stopped here:
+// Safari's own gesture events, plus any two-finger touchmove. Scoped to the app root, so an
+// embedded Ichikawa never touches its host page. ZoomPane runs its own pinch on top of this.
+function useNoPageZoom(ref) {
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const stop = e => e.preventDefault();
+    const twoFinger = e => { if (e.touches && e.touches.length > 1) e.preventDefault(); };
+    el.addEventListener("gesturestart", stop);
+    el.addEventListener("gesturechange", stop);
+    el.addEventListener("touchmove", twoFinger, { passive: false });
+    return () => {
+      el.removeEventListener("gesturestart", stop);
+      el.removeEventListener("gesturechange", stop);
+      el.removeEventListener("touchmove", twoFinger);
+    };
+  }, [ref]);
+}
+
+// ─── ZoomPane — the floorplan is the one thing that zooms ───────────────────
+// Two fingers pinch (around the pinch centre), one finger drags once zoomed in, double-tap
+// flips 1× ↔ 2.5×. At 1× a single finger still scrolls the sheet, so the map never traps you.
+const ZOOM_MAX = 4;
+function ZoomPane({ svg }) {
+  const boxRef = useRef(null);
+  const [view, setView] = useState({ k: 1, x: 0, y: 0 }); // scale + translate (px)
+  const viewRef = useRef(view);
+  viewRef.current = view;
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    // keep the scaled map covering the box: no dragging it off into empty space
+    const clamp = v => {
+      const k = Math.min(ZOOM_MAX, Math.max(1, v.k));
+      const w = box.clientWidth, h = box.clientHeight;
+      return { k, x: Math.min(0, Math.max(w - w * k, v.x)), y: Math.min(0, Math.max(h - h * k, v.y)) };
+    };
+    let g = null;       // the gesture in progress
+    let lastTap = 0;
+    const pt = t => { const r = box.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; };
+    const onStart = e => {
+      const v = viewRef.current;
+      if (e.touches.length === 2) {
+        const a = pt(e.touches[0]), b = pt(e.touches[1]);
+        const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        g = { pinch: true, d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, c, v };
+      } else if (e.touches.length === 1) {
+        const now = Date.now();
+        const p = pt(e.touches[0]);
+        if (now - lastTap < 300) { // double-tap: zoom in on the spot, or back out to 1×
+          e.preventDefault();
+          lastTap = 0; g = null;
+          setView(v.k > 1 ? { k: 1, x: 0, y: 0 } : clamp({ k: 2.5, x: p.x - p.x * 2.5, y: p.y - p.y * 2.5 }));
+          return;
+        }
+        lastTap = now;
+        g = v.k > 1 ? { pinch: false, p0: p, v } : null; // at 1× let the sheet scroll
+      }
+    };
+    const onMove = e => {
+      if (!g) return;
+      if (g.pinch && e.touches.length === 2) {
+        e.preventDefault();
+        const a = pt(e.touches[0]), b = pt(e.touches[1]);
+        const k = Math.min(ZOOM_MAX, Math.max(1, g.v.k * Math.hypot(a.x - b.x, a.y - b.y) / g.d0));
+        const c = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+        // the map point under the starting pinch centre follows the fingers' centre
+        const mx = (g.c.x - g.v.x) / g.v.k, my = (g.c.y - g.v.y) / g.v.k;
+        setView(clamp({ k, x: c.x - mx * k, y: c.y - my * k }));
+      } else if (!g.pinch && e.touches.length === 1) {
+        e.preventDefault();
+        const p = pt(e.touches[0]);
+        setView(clamp({ k: g.v.k, x: g.v.x + p.x - g.p0.x, y: g.v.y + p.y - g.p0.y }));
+      }
+    };
+    const onEnd = e => {
+      // lifting one finger of a pinch hands over to a drag from where it stands
+      if (e.touches.length === 1 && viewRef.current.k > 1) g = { pinch: false, p0: pt(e.touches[0]), v: viewRef.current };
+      else if (e.touches.length === 0) g = null;
+    };
+    box.addEventListener("touchstart", onStart, { passive: false });
+    box.addEventListener("touchmove", onMove, { passive: false });
+    box.addEventListener("touchend", onEnd);
+    box.addEventListener("touchcancel", onEnd);
+    return () => {
+      box.removeEventListener("touchstart", onStart);
+      box.removeEventListener("touchmove", onMove);
+      box.removeEventListener("touchend", onEnd);
+      box.removeEventListener("touchcancel", onEnd);
+    };
+  }, []);
+
+  const zoomed = view.k > 1;
+  return (
+    <div style={{ position: "relative", background: "#fff", border: `1px solid ${LINE}`, borderRadius: R_MD, padding: 10 }}>
+      <div ref={boxRef} style={{ overflow: "hidden", touchAction: zoomed ? "none" : "pan-y" }}>
+        <div style={{ transformOrigin: "0 0", transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})`, willChange: "transform" }}
+          dangerouslySetInnerHTML={{ __html: svg }} />
+      </div>
+      {zoomed ? (
+        <button type="button" className="kg-ich-chip" onClick={() => setView({ k: 1, x: 0, y: 0 })} aria-label="Reset floorplan zoom"
+          style={{ position: "absolute", right: 14, bottom: 14, background: CARD, color: INK, border: `1px solid ${LINE}`,
+            borderRadius: R_PILL, fontSize: 13, fontWeight: 800, padding: "6px 12px", boxShadow: "0 4px 12px rgba(150,110,80,.25)" }}>
+          1×
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 // ─── Store floorplan sheet — the shopping list along the real Jumbo Gent path ─
 // Ticks are the SAME persisted set as the SHOP checklist (checked/onToggle from
 // the parent), so a tick on the map survives closing the sheet AND a reload.
@@ -4110,8 +4225,7 @@ function RouteSheet({ items, pins, checked, onToggle, onClose }) {
         </div>
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14,
           padding: "16px 16px 20px" }}>
-          <div style={{ background: "#fff", border: `1px solid ${LINE}`, borderRadius: R_MD, padding: 10 }}
-            dangerouslySetInnerHTML={{ __html: svg }} />
+          <ZoomPane svg={svg} />
           <div>
             {route.stops.map((s, i) => (
               <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 13px", marginBottom: 10, background: "#FFFCF8" }}>
