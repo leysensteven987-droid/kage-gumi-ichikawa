@@ -88,8 +88,10 @@ export function daysBetween(a, b) {
 
 // How long this line has sat, against what its zone can take.
 // stale = past its window · soon = inside the last fifth of it (min 1 day).
-export function ageOf(item, today, store) {
-  const zone = store ? classify(item.name, store) : "overig";
+// pins = the person's aisle moves (plan doc `aisles`): a line moved to Produce
+// keeps Produce's shelf life, not the one the keyword lexicon guessed.
+export function ageOf(item, today, store, pins = null) {
+  const zone = store ? classify(item.name, store, pins) : "overig";
   const life = shelfLifeDays(zone);
   const days = item.added ? Math.max(0, daysBetween(item.added, today)) : 0;
   const warnAt = Math.max(1, life - Math.max(1, Math.round(life / 5)));

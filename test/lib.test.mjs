@@ -187,3 +187,10 @@ test("plan doc: aisle pins survive the sanitizer, junk is dropped", () => {
   assert.deepEqual(doc.aisles, { koriander: "kruiden-conserven" });
   assert.deepEqual(sanitizePlanDoc({ aisles: ["x"] }, "2026-12-06").aisles, {});
 });
+
+test("pantry shelf life follows an aisle pin", async () => {
+  const { ageOf } = await import("../src/lib/pantry.js");
+  const it = { name: "koffie", added: "2026-12-01" };
+  assert.equal(ageOf(it, "2026-12-06", STORE).zone, classify("koffie", STORE));
+  assert.equal(ageOf(it, "2026-12-06", STORE, { koffie: "groente-fruit" }).zone, "groente-fruit");
+});

@@ -2652,7 +2652,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <SecTag onCard k="jar" label="Already yours" right={`${covered.length} NOT REBOUGHT`} />
             {covered.map((it, i) => {
               const held = pantryBy.get(stockKey(it.name, it.unit));
-              const age = held ? ageOf(held, today, STORE) : null;
+              const age = held ? ageOf(held, today, STORE, aislePins) : null;
               return (
                 <div key={`${keyOf(it)}_${i}`} style={{ display: "flex", alignItems: "center", gap: 9, minHeight: 44,
                   padding: "4px 0", borderBottom: i < covered.length - 1 ? `1px solid ${LINE}` : "none" }}>
@@ -3173,7 +3173,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         checked={aisleChecked} onToggle={toggleAisle} onClose={() => setShowRoute(false)} />}
 
       {/* ── pantry sheet — the stock itself, editable ── */}
-      {showPantry && <PantrySheet items={pantry} today={today}
+      {showPantry && <PantrySheet items={pantry} today={today} pins={aislePins}
         onSet={(key, qty) => savePantry(cur => setStock(cur, key, qty, today))}
         onRemove={key => savePantry(cur => removeStock(cur, key))}
         onRemoveMany={keys => savePantry(cur => keys.reduce((acc, k) => removeStock(acc, k), cur))}
@@ -4339,15 +4339,15 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   );
 }
 
-function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
+function PantrySheet({ items, today, pins, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const route = useMemo(() => buildRoute(items, STORE), [items]);
-  const stale = useMemo(() => items.filter(it => ageOf(it, today, STORE).stale), [items, today]);
+  const route = useMemo(() => buildRoute(items, STORE, pins), [items, pins]);
+  const stale = useMemo(() => items.filter(it => ageOf(it, today, STORE, pins).stale), [items, today, pins]);
 
   const [nm, setNm] = useState("");
   const [q, setQ]   = useState("");
@@ -4408,7 +4408,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
           )}
 
           {route.stops.map((s, i) => (
-            <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 12px", background: "#FFFCF8" }}>
+            <div key={s.zone.id} data-ich-pantry-zone={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 12px", background: "#FFFCF8" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, marginBottom: 4 }}>
                 <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: MATCHA_DP, color: "#fff",
                   fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
@@ -4417,7 +4417,7 @@ function PantrySheet({ items, today, onSet, onRemove, onRemoveMany, onAdd, onClo
               </div>
               {s.items.map((it, j) => {
                 const key = stockKey(it.name, it.unit);
-                const age = ageOf(it, today, STORE);
+                const age = ageOf(it, today, STORE, pins);
                 const step = stepFor(it.unit);
                 return (
                   <div key={`${key}_${j}`} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 52,
