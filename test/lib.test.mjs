@@ -156,3 +156,34 @@ test("pantry: put away converts into the shelf's unit; cook + undo is exact", ()
   assert.equal(stock.length, 1);
   assert.equal(stock[0].qty, 1.3);
 });
+
+// ── 06DEC26: bulk add, aisle pins ───────────────────────────────────────────
+import { parseBulkList } from "../src/lib/shopping.js";
+import { classify, buildRoute } from "../src/lib/jumboRoute.js";
+import { readFileSync } from "node:fs";
+const STORE = JSON.parse(readFileSync(new URL("../data/jumbo-gent-store.json", import.meta.url), "utf8"));
+
+test("bulk add: lines, commas, decimal commas, bullets, amounts", () => {
+  const got = parseBulkList("- 500 g kip\n2 ui, melk; 1,5 kg aardappelen\n[ ] koffie\n\n• ½ l room\r\ntandpasta");
+  assert.deepEqual(got, [
+    { name: "kip", unit: "g", qty: 500 }, { name: "ui", unit: "stuk", qty: 2 }, { name: "melk", unit: "", qty: null },
+    { name: "aardappelen", unit: "kg", qty: 1.5 }, { name: "koffie", unit: "", qty: null },
+    { name: "room", unit: "l", qty: 0.5 }, { name: "tandpasta", unit: "", qty: null },
+  ]);
+  assert.deepEqual(parseBulkList("  \n , ; "), []);
+});
+
+test("aisle pins: a pin beats the lexicon, an unknown zone is ignored, the route follows", () => {
+  const natural = classify("koriander", STORE);
+  assert.equal(classify("koriander", STORE, { koriander: "kruiden-conserven" }), "kruiden-conserven");
+  assert.equal(classify("2 bosjes Koriander", STORE, { koriander: "kruiden-conserven" }), "kruiden-conserven");
+  assert.equal(classify("koriander", STORE, { koriander: "gone-zone" }), natural);
+  const r = buildRoute([{ name: "koriander" }], STORE, { koriander: "kruiden-conserven" });
+  assert.equal(r.stops[0].zone.id, "kruiden-conserven");
+});
+
+test("plan doc: aisle pins survive the sanitizer, junk is dropped", () => {
+  const doc = sanitizePlanDoc({ aisles: { koriander: "kruiden-conserven", "": "zuivel", bad: "Not A Zone", x: 5 } }, "2026-12-06");
+  assert.deepEqual(doc.aisles, { koriander: "kruiden-conserven" });
+  assert.deepEqual(sanitizePlanDoc({ aisles: ["x"] }, "2026-12-06").aisles, {});
+});

@@ -1,4 +1,5 @@
 /**
+ * @vibe-author STLE @version 15 @date 06DEC26 @comment Boodschappenlijst — lijst in bulk toevoegen (plakken, één per regel), dag-chips tonen de echte datum (7/12), items naar een andere gang slepen (onthouden per item, gesynchroniseerd), lijst opgebouwd als gangkaarten zoals het grondplan met een + per gang
  * @vibe-author STLE @version 14 @date 02DEC26 @comment Futari-lessen overgenomen — eigen getekende iconen i.p.v. emoji en kanji (icons.jsx), nieuw merk (mandje met blad) + PNG-iconen, tabbalk met iconen en een ronde + in het midden, één toast-vorm met ongedaan maken, sheets blijven boven het iPhone-toetsenbord, zoomen mag weer (velden 16 px), donkere modus voor de achtergrond
  * @vibe-author STLE @version 13 @date 02DEC26 @comment Revisie — weekplan per dag (dag kiezen, lege dagen, verplaatsen, restjes-dag) en gesynchroniseerd tussen gsm en laptop; porties per dag + recept-editor die herschaalt en dezelfde hoeveelheden toont als de kaart; boodschappenlijst voegt g/kg en ml/l samen, "toch nodig", lijst delen; kookmodus met dagkeuze, staptimers en scherm-aan; favorieten + kookgeschiedenis (Verras me kiest favorieten en slaat recent gegeten over)
  * @vibe-author STLE @version 12 @date 09AUG26 @comment Voorraadkast (貯) — wat al in huis is gaat van de boodschappenlijst af; afvinken in de winkel zet het in de kast, "gekookt" haalt het er weer uit, en per zone een houdbaarheidsvlag
@@ -12,7 +13,7 @@
  */
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import STORE from "../data/jumbo-gent-store.json";
-import { buildRoute } from "./lib/jumboRoute.js";
+import { buildRoute, classify, normalize } from "./lib/jumboRoute.js";
 import {
   planShopping, addStock, takeStock, setStock, removeStock,
   recipeLines, stockTaken, stockKey, pantryIndex, ageOf, todayISO, daysBetween,
@@ -22,7 +23,7 @@ import {
   DAYS, DEFAULT_SERVINGS, MAX_SERVINGS, emptyWeek, sanitizeWeek, sanitizePlanDoc, migrateLegacyPlans,
   cookServings, leftoverSource, feedsDays, setDay, clearDay, swapDays, firstEmptyDay, surpriseWeek,
 } from "./lib/plan.js";
-import { buildWeekList, lineKey, displayName, shareText } from "./lib/shopping.js";
+import { buildWeekList, lineKey, displayName, shareText, parseBulkList } from "./lib/shopping.js";
 import { Icon, Mark, zoneIcon } from "./icons.jsx";
 import { iconMarkup } from "./iconGlyphs.js";
 import { Toast, CloseButton, useViewportPin } from "./ui.jsx";
@@ -247,6 +248,9 @@ function weekInfo(offset = 0, now = new Date()) {
   return { todayIdx, days, week, key };
 }
 const fmtD = d => `${String(d.getDate()).padStart(2, "0")} ${MON_ABBR[d.getMonth()]}`;
+// day/month — the "needed on" chip on a shopping line (7/12)
+const fmtDM = d => `${d.getDate()}/${d.getMonth() + 1}`;
+const EMPTY_PINS = Object.freeze({});
 
 // "3 h 40" style duration for the week-stats panel.
 function fmtDur(min) {
@@ -880,6 +884,23 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       return { ...d, forced: { ...d.forced, [viewWk.key]: [...cur] } };
     });
   }, [savePlan, viewWk.key]);
+  // Aisle pins — "this item lives in THAT aisle", set by dragging a line to
+  // another aisle or adding it with an aisle's own +. Not per week: synced in the
+  // plan doc and kept for every future list. A pin that matches where the
+  // lexicon would put it anyway is dropped, so the map only holds real fixes.
+  const aislePins = planDoc.aisles || EMPTY_PINS;
+  const pinAisles = useCallback((names, zoneId) => {
+    savePlan(d => {
+      const next = { ...(d.aisles || {}) };
+      for (const nm of names) {
+        const k = normalize(nm);
+        if (!k) continue;
+        delete next[k];
+        if (classify(nm, STORE) !== zoneId) next[k] = zoneId;
+      }
+      return { ...d, aisles: next };
+    });
+  }, [savePlan]);
 
   // ── Pantry — the home stock, server-owned (data/pantry.json) with a
   // localStorage MIRROR. The mirror is what makes the aisle safe: if the tunnel
@@ -1472,7 +1493,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // Walk-ordered route over what still has to be BOUGHT — powers the SHOP
   // checklist, the paw-print trail and the floorplan sheet (one shared engine).
-  const route = useMemo(() => buildRoute(toBuy, STORE), [toBuy]);
+  const route = useMemo(() => buildRoute(toBuy, STORE, aislePins), [toBuy, aislePins]);
   const toggleAisle = useCallback(key => {
     setAisleChecked(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
   }, [setAisleChecked]);
@@ -1481,6 +1502,70 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     [toBuy, aisleChecked]
   );
   const allDone = toBuy.length > 0 && checkedCount === toBuy.length;
+
+  // ── Drag a line to another aisle (wrongly sorted). Pointer events, not HTML5
+  // drag-and-drop: those never fire from a finger on iOS. The grip starts it;
+  // the aisle under the finger (data-ich-zone) is the drop target; near the top
+  // or bottom edge the list scrolls along. The drop pins the item (pinAisles).
+  const [drag, setDrag] = useState(null); // { name, from, x, y, over }
+  const dragRef = useRef(null);
+  const startDrag = useCallback((e, it, from) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const pid = e.pointerId;
+    const scroller = mainRef.current;
+    const first = { name: it.name, from, x: e.clientX, y: e.clientY, over: from };
+    dragRef.current = first; setDrag(first);
+    // no text selection while a finger/mouse is dragging across the list
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.userSelect = "none";
+    document.body.style.webkitUserSelect = "none";
+    const move = ev => {
+      if (ev.pointerId !== pid) return;
+      ev.preventDefault();
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const over = el?.closest?.("[data-ich-zone]")?.getAttribute("data-ich-zone") || null;
+      if (scroller) {
+        const r = scroller.getBoundingClientRect();
+        if (ev.clientY < r.top + 70) scroller.scrollTop -= 14;
+        else if (ev.clientY > r.bottom - 70) scroller.scrollTop += 14;
+      }
+      const d = { ...dragRef.current, x: ev.clientX, y: ev.clientY, over };
+      dragRef.current = d; setDrag(d);
+    };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      document.body.style.userSelect = prevSelect;
+      document.body.style.webkitUserSelect = prevSelect;
+      const d = dragRef.current;
+      dragRef.current = null; setDrag(null);
+      if (ev.type === "pointerup" && d && d.over && d.over !== d.from) {
+        pinAisles([d.name], d.over);
+        const z = STORE.zones.find(zz => zz.id === d.over);
+        flash(`${d.name} → ${z ? z.label : "aisle"} — remembered for next time`, 2400);
+      }
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  }, [pinAisles, flash]);
+  // Add straight into one aisle (the + on an aisle card): same parser as bulk
+  // add, and every name is pinned to that aisle.
+  const [aisleAdd, setAisleAdd] = useState(null); // zone id with its add row open
+  const addToAisle = useCallback((lines, zoneId) => {
+    if (!lines.length) return;
+    saveShopping(cur => lines.reduce((acc, l) => addShoppingLine(acc, l), cur));
+    pinAisles(lines.map(l => l.name), zoneId);
+    setAisleAdd(null);
+  }, [saveShopping, pinAisles]);
+  const addMany = useCallback(lines => {
+    if (!lines.length) return;
+    saveShopping(cur => lines.reduce((acc, l) => addShoppingLine(acc, l), cur));
+    flash(lines.length === 1 ? `${lines[0].name} added` : `${lines.length} items added`, 2000);
+  }, [saveShopping, flash]);
 
   // End of the trip. "Put away" opens a sheet so you can set the weight you
   // *actually* bought (blank = "have some") before it lands in the pantry.
@@ -2298,9 +2383,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       <div style={PANE}>
         <SecTag k="basket" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
         {renderWeekSwitch()}
-        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-          <div style={{ flex: "1 1 220px" }}>
-            <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} />
+        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
+            <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany} />
           </div>
           {total > 0 && (
             <button className="kg-ich-btn" onClick={shareList} aria-label="Share or copy the shopping list"
@@ -2391,27 +2476,51 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               </button>
             </section>
 
-            {/* walk-ordered checklist — 52px whole-row taps */}
-            <section style={{ background: CARD, borderRadius: R_LG, padding: "16px 16px 12px", boxShadow: SHADOW_SOFT }}>
+            {/* walk-ordered checklist — one card per aisle, the same build as the
+                floorplan sheet (numbered stop, icon, count). Each aisle has its own +
+                to add straight into it; the grip on a line drags it to another aisle
+                (the move is remembered). Rows stay 52px whole-row taps. */}
+            <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 12px", boxShadow: SHADOW_SOFT }}>
               {route.stops.map((s, i) => {
                 const done = s.items.every(it => aisleChecked.has(keyOf(it)));
+                const zid = s.zone.id;
+                const isOver = drag && drag.over === zid && drag.from !== zid;
                 return (
-                  <div key={s.zone.id} style={{ marginBottom: i < route.stops.length - 1 ? 14 : 0 }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 2 }}>
-                      <span style={{ fontSize: 12, fontWeight: 800, color: MATCHA_DP, fontVariantNumeric: "tabular-nums" }}>{String(i + 1).padStart(2, "0")}</span>
-                      <span style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.16em", textTransform: "uppercase", color: done ? MATCHA_DP : INK_SOFT }}>
-                        <I n={zoneIcon(s.zone)} />{s.zone.label}
+                  <div key={zid} data-ich-zone={zid}
+                    style={{ border: `${isOver ? 2 : 1}px solid ${isOver ? MATCHA_DP : LINE}`, borderRadius: 14,
+                      padding: isOver ? "9px 12px" : "10px 13px", marginBottom: 10,
+                      background: isOver ? "#E8F6EC" : "#FFFCF8", transition: "background .12s ease" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15 }}>
+                      <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: done ? MATCHA_DP : ACCENT, color: "#fff",
+                        fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center",
+                        boxShadow: "0 2px 6px rgba(116,190,137,.5)" }}>{i + 1}</span>
+                      <span style={{ color: done ? MATCHA_DP : INK, minWidth: 0 }}><I n={zoneIcon(s.zone)} />{s.zone.label}</span>
+                      <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
+                        {done
+                          ? <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
+                          : <span style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{s.items.length}×</span>}
+                        <button className="kg-ich-btn" onClick={() => setAisleAdd(aisleAdd === zid ? null : zid)}
+                          aria-label={`Add an item to ${s.zone.label}`} aria-expanded={aisleAdd === zid}
+                          style={{ width: 34, height: 34, minHeight: 34, padding: 0, borderRadius: "50%", flexShrink: 0,
+                            background: aisleAdd === zid ? MATCHA_DP : "#fff", color: aisleAdd === zid ? "#fff" : MATCHA_DP,
+                            border: `2px solid ${aisleAdd === zid ? MATCHA_DP : LINE}`, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+                          <Icon name={aisleAdd === zid ? "close" : "plus"} size={16} stroke={2.4} />
+                        </button>
                       </span>
-                      <span aria-hidden="true" style={{ flex: 1, height: 2, borderRadius: 2, background: `linear-gradient(90deg, ${LINE}, transparent)` }} />
-                      {done
-                        ? <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
-                        : <span style={{ fontSize: 11.5, fontWeight: 800, color: "#C7A98F", fontVariantNumeric: "tabular-nums" }}>{s.items.length}×</span>}
                     </div>
+                    {aisleAdd === zid && <AisleAddRow zone={s.zone} onAdd={lines => addToAisle(lines, zid)} onCancel={() => setAisleAdd(null)} />}
                     {s.items.map((it, j) => {
                       const key = keyOf(it);
                       const on = aisleChecked.has(key);
+                      const dragging = drag && drag.from === zid && drag.name === it.name;
                       return (
-                        <label key={`${key}_${j}`} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}>
+                        <label key={`${key}_${j}`} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
+                          style={dragging ? { opacity: 0.35 } : undefined}>
+                          <span role="button" tabIndex={-1} aria-label={`Drag ${it.name} to another aisle`} title="Drag to another aisle"
+                            className="kg-ich-grip" onPointerDown={e => startDrag(e, it, zid)}
+                            onClick={e => { e.preventDefault(); e.stopPropagation(); }}>
+                            <Icon name="grip" size={16} stroke={2.4} />
+                          </span>
                           <input type="checkbox" checked={on} onChange={() => toggleAisle(key)} />
                           <span className="kg-ich-gnm">{it.name}</span>
                           {it.manual && (
@@ -2426,9 +2535,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                                 background: "#FFECEF", borderRadius: R_PILL, padding: "2px 6px", whiteSpace: "nowrap" }}>NEED ANYWAY</span>
                           )}
                           {it.days && it.days.length > 0 && (
-                            <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.12em", color: "#C58A16",
-                              background: "#FFF5DE", borderRadius: R_PILL, padding: "2px 7px", whiteSpace: "nowrap" }}>
-                              {it.days.map(dd => DAY_ABBR[dd] || "").filter(Boolean).join("·")}
+                            <span title="needed on" style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.06em", color: "#C58A16",
+                              background: "#FFF5DE", borderRadius: 10, padding: "2px 7px", whiteSpace: "normal", textAlign: "center",
+                              lineHeight: 1.5, flexShrink: 1, minWidth: 0, fontVariantNumeric: "tabular-nums" }}>
+                              {[...it.days].sort((x, y) => x - y).map(dd => (weekDays[dd] ? fmtDM(weekDays[dd]) : "")).filter(Boolean).join(" · ")}
                             </span>
                           )}
                           {/* partly covered: buy the shortfall, the rest is already home */}
@@ -2458,6 +2568,39 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   </div>
                 );
               })}
+              {/* the aisles with nothing on the list yet: tap to add into one, or drop a
+                  dragged line on it. "Other" is never a target — it is the don't-know pile. */}
+              {(() => {
+                const used = new Set(route.stops.map(st => st.zone.id));
+                const rest = STORE.walkOrder.filter(id => id !== "overig" && !used.has(id))
+                  .map(id => STORE.zones.find(z => z.id === id)).filter(Boolean);
+                if (!rest.length) return null;
+                const openZone = rest.find(z => z.id === aisleAdd);
+                return (
+                  <div style={{ marginTop: 4 }}>
+                    <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT, margin: "2px 2px 8px" }}>
+                      {drag ? "OR DROP IT IN ANOTHER AISLE" : "ADD TO ANOTHER AISLE"}
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {rest.map(z => {
+                        const over = drag && drag.over === z.id;
+                        const open = aisleAdd === z.id;
+                        return (
+                          <button key={z.id} data-ich-zone={z.id} className="kg-ich-btn"
+                            onClick={() => setAisleAdd(open ? null : z.id)} aria-label={`Add an item to ${z.label}`}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 5, minHeight: 36, padding: "6px 11px",
+                              borderRadius: R_PILL, fontSize: 12, fontWeight: 800, whiteSpace: "nowrap",
+                              background: over || open ? MATCHA_DP : "#fff", color: over || open ? "#fff" : INK_SOFT,
+                              border: `2px ${drag ? "dashed" : "solid"} ${over || open ? MATCHA_DP : LINE}` }}>
+                            <Icon name="plus" size={13} stroke={2.4} /><I n={zoneIcon(z)} />{z.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {openZone && <AisleAddRow zone={openZone} onAdd={lines => addToAisle(lines, openZone.id)} onCancel={() => setAisleAdd(null)} />}
+                  </div>
+                );
+              })()}
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
                 marginTop: 14, paddingTop: 12, borderTop: `1px solid ${LINE}` }}>
                 <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.18em", color: INK_SOFT }}>
@@ -2802,6 +2945,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         /* grocery rows — 52px whole-row tap targets */
         .kg-ich-gitem{display:flex;align-items:center;gap:12px;min-height:52px;padding:4px 2px;cursor:pointer;}
         .kg-ich-gitem input{accent-color:${MATCHA_DP};width:22px;height:22px;flex-shrink:0;cursor:pointer;margin:0;}
+        .kg-ich-addwrap:has(form){flex-basis:100%!important;}
+        .kg-ich-grip{flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;width:26px;height:40px;margin:0 -6px 0 -4px;color:#CDB49C;cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none;}
+        .kg-ich-grip:active{cursor:grabbing;color:${MATCHA_DP};}
         .kg-ich-gitem .kg-ich-gnm{flex:1;font-size:15px;font-weight:600;color:${INK};transition:color .15s ease;}
         .kg-ich-gitem--on .kg-ich-gnm{color:${INK_SOFT};text-decoration:line-through;text-decoration-color:#D9C3AC;}
         /* ── desktop desk — gated by the ONE JS breakpoint (WIDE_MQ) via the
@@ -3012,8 +3158,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         onClose={() => setDetailCtx(null)}
         onSaveIngredients={handleSaveIngredients} onSaveRecipe={handleSaveRecipe} />}
 
+      {/* ── drag ghost — follows the finger while a line moves to another aisle ── */}
+      {drag && (
+        <div aria-hidden="true" style={{ position: "fixed", left: drag.x, top: drag.y, zIndex: 120, pointerEvents: "none",
+          transform: "translate(-50%, -130%)", background: MATCHA_DP, color: "#fff", borderRadius: R_PILL,
+          padding: "8px 14px", fontSize: 14, fontWeight: 800, whiteSpace: "nowrap", boxShadow: "0 10px 24px rgba(63,143,90,.4)",
+          fontFamily: F_ROUND, display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <Icon name="grip" size={16} stroke={2.2} />{drag.name}
+        </div>
+      )}
+
       {/* ── store floorplan sheet — shares the persisted ticks with SHOP ── */}
-      {showRoute && <RouteSheet items={toBuy}
+      {showRoute && <RouteSheet items={toBuy} pins={aislePins}
         checked={aisleChecked} onToggle={toggleAisle} onClose={() => setShowRoute(false)} />}
 
       {/* ── pantry sheet — the stock itself, editable ── */}
@@ -3924,13 +4080,13 @@ function buildFloorplanSVG(route) {
 // ─── Store floorplan sheet — the shopping list along the real Jumbo Gent path ─
 // Ticks are the SAME persisted set as the SHOP checklist (checked/onToggle from
 // the parent), so a tick on the map survives closing the sheet AND a reload.
-function RouteSheet({ items, checked, onToggle, onClose }) {
+function RouteSheet({ items, pins, checked, onToggle, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const route = useMemo(() => buildRoute(items, STORE), [items]);
+  const route = useMemo(() => buildRoute(items, STORE, pins), [items, pins]);
   const svg = useMemo(() => buildFloorplanSVG(route), [route]);
   const overig = route.stops.find(s => s.zone.id === "overig");
 
@@ -4002,21 +4158,34 @@ function RouteSheet({ items, checked, onToggle, onClose }) {
 // coffee, washing-up liquid). Collapsed to one pill button so the SHOP checklist
 // stays the point; opening it reveals the same name/amount/unit trio the pantry
 // uses. Amount left blank = "just grab some" (qty null).
-function ShopAddForm({ onAdd }) {
+function ShopAddForm({ onAdd, onAddMany }) {
   const [open, setOpen] = useState(false);
+  const [bulk, setBulk] = useState(false); // "paste a list" mode
   const [nm, setNm] = useState("");
   const [q, setQ] = useState("");
   const [u, setU] = useState("");
+  const [txt, setTxt] = useState("");
+  const parsed = useMemo(() => (bulk ? parseBulkList(txt) : []), [bulk, txt]);
+  function reset() { setNm(""); setQ(""); setU(""); setTxt(""); setOpen(false); setBulk(false); }
   function submit(e) {
     e.preventDefault();
+    if (bulk) {
+      if (!parsed.length) return;
+      onAddMany(parsed);
+      reset();
+      return;
+    }
     const name = nm.trim();
     if (!name) return;
     const n = Number(q);
     onAdd({ name, unit: u.trim(), qty: q.trim() === "" || !Number.isFinite(n) ? null : n });
-    setNm(""); setQ(""); setU(""); setOpen(false);
+    reset();
   }
   const inputStyle = { minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
     color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px", minWidth: 0 }; // 16px: iOS zooms into smaller fields
+  const tab = on => ({ flex: 1, minHeight: 38, borderRadius: R_PILL, fontSize: 13, fontWeight: 800, padding: "6px 12px",
+    border: `2px solid ${on ? MATCHA_DP : LINE}`, background: on ? MATCHA_DP : "#fff", color: on ? "#fff" : INK_SOFT });
+  const canAdd = bulk ? parsed.length > 0 : !!nm.trim();
 
   if (!open) {
     return (
@@ -4030,26 +4199,69 @@ function ShopAddForm({ onAdd }) {
   return (
     <form onSubmit={submit} style={{ background: CARD, borderRadius: R_LG, padding: 12, boxShadow: SHADOW_SOFT }}>
       <SecTag onCard k="plus" label="Add by hand" />
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Item — coffee, toothpaste…"
-          aria-label="Item" style={{ ...inputStyle, flex: "1 1 100%" }} />
-        <input value={q} onChange={e => setQ(e.target.value)} inputMode="decimal" placeholder="Amount — blank = grab some"
-          aria-label="Amount" style={{ ...inputStyle, flex: "2 1 140px" }} />
-        <input value={u} onChange={e => setU(e.target.value)} placeholder="Unit"
-          aria-label="Unit" style={{ ...inputStyle, flex: "1 1 80px" }} />
+      <div role="tablist" style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+        <button type="button" role="tab" aria-selected={!bulk} className="kg-ich-btn" onClick={() => setBulk(false)} style={tab(!bulk)}>One item</button>
+        <button type="button" role="tab" aria-selected={bulk} className="kg-ich-btn" onClick={() => setBulk(true)} style={tab(bulk)}><I n="list" />Paste a list</button>
       </div>
+      {bulk ? (
+        <>
+          <textarea value={txt} onChange={e => setTxt(e.target.value)} rows={6} autoFocus
+            placeholder={["One per line — or split with commas", "500 g kip", "2 ui", "koffie, tandpasta"].join("\n")}
+            aria-label="Items, one per line" style={{ ...inputStyle, width: "100%", boxSizing: "border-box", resize: "vertical", lineHeight: 1.5 }} />
+          <div style={{ fontSize: 12, color: INK_SOFT, margin: "6px 2px 0", lineHeight: 1.5 }}>
+            {parsed.length
+              ? <>{parsed.length} {parsed.length === 1 ? "item" : "items"}: {parsed.slice(0, 6).map(l => l.name).join(", ")}{parsed.length > 6 ? "…" : ""}</>
+              : "An amount at the start is read (500 g, 2, ½ l); no amount = grab some. Each lands in its own aisle."}
+          </div>
+        </>
+      ) : (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Item — coffee, toothpaste…"
+            aria-label="Item" style={{ ...inputStyle, flex: "1 1 100%" }} />
+          <input value={q} onChange={e => setQ(e.target.value)} inputMode="decimal" placeholder="Amount — blank = grab some"
+            aria-label="Amount" style={{ ...inputStyle, flex: "2 1 140px" }} />
+          <input value={u} onChange={e => setU(e.target.value)} placeholder="Unit"
+            aria-label="Unit" style={{ ...inputStyle, flex: "1 1 80px" }} />
+        </div>
+      )}
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <button type="submit" disabled={!nm.trim()} className="kg-ich-btn"
-          style={{ flex: 1, background: nm.trim() ? MATCHA_DP : "#DFD3C8", border: "none", borderRadius: R_PILL,
+        <button type="submit" disabled={!canAdd} className="kg-ich-btn"
+          style={{ flex: 1, background: canAdd ? MATCHA_DP : "#DFD3C8", border: "none", borderRadius: R_PILL,
             color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
-          <I n="plus" />Add to the list
+          <I n="plus" />{bulk && parsed.length > 1 ? `Add ${parsed.length} to the list` : "Add to the list"}
         </button>
-        <button type="button" className="kg-ich-btn" onClick={() => { setOpen(false); setNm(""); setQ(""); setU(""); }}
+        <button type="button" className="kg-ich-btn" onClick={reset}
           style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
             fontSize: 13.5, fontWeight: 800, minHeight: 48, padding: "12px 18px" }}>
           Cancel
         </button>
       </div>
+    </form>
+  );
+}
+
+// Add straight into one aisle — the row the + on an aisle card opens. One field,
+// read by the same parser as bulk add ("500 g kip", or "kip, rijst" for two).
+// Whatever goes in here is pinned to this aisle, so it lands here next week too.
+function AisleAddRow({ zone, onAdd, onCancel }) {
+  const [txt, setTxt] = useState("");
+  const lines = useMemo(() => parseBulkList(txt), [txt]);
+  function submit(e) {
+    e.preventDefault();
+    if (lines.length) onAdd(lines);
+  }
+  return (
+    <form onSubmit={submit} style={{ display: "flex", gap: 6, margin: "8px 0 4px" }}>
+      <input value={txt} onChange={e => setTxt(e.target.value)} autoFocus
+        onKeyDown={e => { if (e.key === "Escape") onCancel(); }}
+        placeholder={`Add to ${zone.label} — e.g. 500 g kip`} aria-label={`Item for ${zone.label}`}
+        style={{ flex: 1, minWidth: 0, minHeight: 42, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
+          color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "6px 12px" }} />
+      <button type="submit" disabled={!lines.length} className="kg-ich-btn" aria-label={`Add to ${zone.label}`}
+        style={{ flexShrink: 0, minHeight: 42, borderRadius: R_PILL, border: "none", padding: "6px 16px",
+          background: lines.length ? MATCHA_DP : "#DFD3C8", color: "#fff", fontSize: 14, fontWeight: 800 }}>
+        <I n="plus" />Add
+      </button>
     </form>
   );
 }

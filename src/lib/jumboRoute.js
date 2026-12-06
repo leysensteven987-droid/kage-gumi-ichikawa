@@ -49,9 +49,13 @@ function wordStartHit(s, kw) {
   return false;
 }
 
-export function classify(raw, store) {
+// pins: { normalize(name) → zoneId } — the person's own "this lives in THAT aisle",
+// set by dragging a line to another aisle (plan doc `aisles`). A pin beats the lexicon.
+export function classify(raw, store, pins = null) {
   const s = normalize(raw);
   if (!s) return "overig";
+  const pin = pins && Object.prototype.hasOwnProperty.call(pins, s) ? pins[s] : null;
+  if (pin && store.zones.some((z) => z.id === pin)) return pin;
   // hard overrides win over the keyword lexicon (e.g. "…bouillon" is always pantry,
   // never the meat counter its kip-/runder- prefix would otherwise match).
   for (const o of store.overrides || []) {
@@ -66,13 +70,14 @@ export function classify(raw, store) {
 }
 
 // items: [{ name, qty?, unit? }] (or plain strings). Returns walk-ordered stops.
-export function buildRoute(items, store) {
+// pins: optional per-item aisle overrides (see classify).
+export function buildRoute(items, store, pins = null) {
   const byId = Object.fromEntries(store.zones.map((z) => [z.id, z]));
   const stops = new Map(); // zoneId → { zone, items:[] }
   for (const it of items) {
     const name = typeof it === "string" ? it : it.name;
     if (!name || !name.trim()) continue;
-    const zid = classify(name, store);
+    const zid = classify(name, store, pins);
     if (!stops.has(zid)) stops.set(zid, { zone: byId[zid], items: [] });
     stops.get(zid).items.push(typeof it === "string" ? { name } : it);
   }

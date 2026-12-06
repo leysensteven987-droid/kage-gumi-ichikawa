@@ -5,6 +5,7 @@
  *   lineKey(name, unit)               → the identity a line keeps (= pantry key)
  *   displayName(raw)                  → "(s) Ui" → "Ui"
  *   shareText(stops, title)           → the list as plain text for a message
+ *   parseBulkList(text)               → pasted/typed lines → [{name, unit, qty|null}]
  *
  * Per day, a recipe is scaled to the servings that day COOKS (its own plus any
  * leftover days it feeds — see plan.js cookServings). Lines merge on the
@@ -14,6 +15,7 @@
 import { normalize } from "./jumboRoute.js";
 import { canonUnit, toBase, fmtAmount } from "./units.js";
 import { cookServings } from "./plan.js";
+import { splitLeadingAmount } from "./ingredients.js";
 
 export function lineKey(name, unit) {
   const raw = String(name ?? "").trim();
@@ -94,4 +96,28 @@ export function shareText(stops, title, isChecked = () => false) {
     lines.push("");
   }
   return lines.join("\n").trim() + "\n";
+}
+
+/**
+ * Bulk add: one item per line (a pasted note, a WhatsApp list), or several on
+ * one line split by "," / ";". A comma between digits is a decimal ("1,5 kg"),
+ * never a split. List bullets and checkboxes are dropped. A leading amount and
+ * unit are read the same way recipe lines are ("500 g kip", "2 ui", "½ l melk");
+ * no amount = "grab some" (qty null). Duplicates are left in — addShoppingLine
+ * merges them, the same as typing them one by one.
+ */
+export function parseBulkList(text) {
+  const out = [];
+  for (const piece of String(text ?? "").split(/\r?\n|;|,(?!\d)/)) {
+    const s = piece
+      .replace(/^\s*(?:[-*•☐☑✓✔]|\[\s?[xX]?\s?\])\s*/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    if (!s) continue;
+    const p = splitLeadingAmount(s);
+    if (p && p.name) out.push({ name: p.name, unit: p.unit || "", qty: p.qty });
+    else out.push({ name: s, unit: "", qty: null });
+  }
+  return out;
 }

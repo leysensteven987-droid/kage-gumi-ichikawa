@@ -26,6 +26,7 @@ export const MAX_SERVINGS = 24;
 export const DEFAULT_SERVINGS = 2;
 const MAX_ID = 200;
 const MAX_KEYS = 400;
+const MAX_AISLE_PINS = 600;
 const WEEK_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 const clampServings = (v, fallback) => {
@@ -105,7 +106,18 @@ export function sanitizePlanDoc(doc, today = "") {
     if (taken.length) entry.taken = taken;
     cooked[k] = entry;
   }
-  return { v: 2, servingsDefault, weeks, checked, forced, cooked };
+  // aisle pins: normalized item name → store zone id. Not per week — a line moved
+  // to the right aisle once stays there. Shape-checked only; an unknown zone id
+  // is ignored by the route engine, so a renamed zone can't break the list.
+  const aisles = {};
+  let nA = 0;
+  for (const [k, v] of Object.entries(d.aisles && typeof d.aisles === "object" && !Array.isArray(d.aisles) ? d.aisles : {})) {
+    if (nA >= MAX_AISLE_PINS) break;
+    if (typeof k !== "string" || !k.trim() || k.length > 120) continue;
+    if (typeof v !== "string" || !/^[a-z][a-z-]{0,39}$/.test(v)) continue;
+    aisles[k] = v; nA += 1;
+  }
+  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles };
 }
 
 function cleanLine(l) {
