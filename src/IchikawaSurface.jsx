@@ -1549,6 +1549,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const route = useMemo(() => buildRoute(toBuy, store, aislePins, aisleOrder), [toBuy, store, aislePins, aisleOrder]);
   const routeRef = useRef(route);
   routeRef.current = route; // the drag's drop handler reads the list as it stands at drop time
+  // aisles with nothing on the list yet (walk order, "Other" never a target) —
+  // the chips under the list AND the floating drop tray while a line is dragged
+  const emptyZones = useMemo(() => {
+    const used = new Set(route.stops.map(st => st.zone.id));
+    return store.walkOrder.filter(id => id !== "overig" && !used.has(id))
+      .map(id => store.zones.find(z => z.id === id)).filter(Boolean);
+  }, [route, store]);
   const toggleAisle = useCallback(key => {
     setAisleChecked(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
   }, [setAisleChecked]);
@@ -1566,6 +1573,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // aisle pins the item there; a drop at a spot saves that aisle's order.
   const [drag, setDrag] = useState(null); // { name, from, x, y, over, overIdx, before }
   const dragRef = useRef(null);
+  const trayRef = useRef(null); // the floating "aisles not on the list" drop tray (only while dragging)
   const startDrag = useCallback((e, it, from) => {
     if (e.button != null && e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
@@ -1577,29 +1585,55 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     const prevSelect = document.body.style.userSelect;
     document.body.style.userSelect = "none";
     document.body.style.webkitUserSelect = "none";
-    const move = ev => {
-      if (ev.pointerId !== pid) return;
-      ev.preventDefault();
-      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+    // what sits under the finger: the aisle (data-ich-zone) and the line in it
+    // (data-ich-idx) — drop above a line on its top half, below on its bottom half
+    const hitAt = (x, y) => {
+      const el = document.elementFromPoint(x, y);
       const over = el?.closest?.("[data-ich-zone]")?.getAttribute("data-ich-zone") || null;
-      // the line under the finger: drop above it on its top half, below on its bottom half
       const row = over ? el.closest("[data-ich-idx]") : null;
       let overIdx = null, before = true;
       if (row) {
         overIdx = Number(row.getAttribute("data-ich-idx"));
         const rr = row.getBoundingClientRect();
-        before = ev.clientY < rr.top + rr.height / 2;
+        before = y < rr.top + rr.height / 2;
       }
-      if (scroller) {
-        const r = scroller.getBoundingClientRect();
-        if (ev.clientY < r.top + 70) scroller.scrollTop -= 14;
-        else if (ev.clientY > r.bottom - 70) scroller.scrollTop += 14;
+      return { over, overIdx, before };
+    };
+    // Edge auto-scroll runs on its own frame loop, so a finger HELD near the top
+    // or bottom keeps the list moving (it used to step only on pointermove, so a
+    // still finger stalled and the empty aisles at the bottom were out of reach).
+    // The bottom edge sits above the floating drop tray.
+    let raf = 0;
+    const tick = () => {
+      raf = 0;
+      const d = dragRef.current;
+      if (!d || !scroller) return;
+      const r = scroller.getBoundingClientRect();
+      const trayTop = trayRef.current?.getBoundingClientRect().top;
+      const bottom = trayTop != null ? Math.min(r.bottom, trayTop) : r.bottom;
+      const EDGE = 80;
+      let dy = 0;
+      if (d.y < r.top + EDGE) dy = -Math.ceil(((r.top + EDGE - d.y) / EDGE) * 18);
+      else if (d.y > bottom - EDGE && d.y < bottom + 4) dy = Math.ceil(((d.y - (bottom - EDGE)) / EDGE) * 18);
+      if (!dy) return;
+      const before = scroller.scrollTop;
+      scroller.scrollTop += dy;
+      if (scroller.scrollTop !== before) {
+        const n = { ...dragRef.current, ...hitAt(d.x, d.y) };
+        dragRef.current = n; setDrag(n);
       }
-      const d = { ...dragRef.current, x: ev.clientX, y: ev.clientY, over, overIdx, before };
+      raf = requestAnimationFrame(tick);
+    };
+    const move = ev => {
+      if (ev.pointerId !== pid) return;
+      ev.preventDefault();
+      const d = { ...dragRef.current, x: ev.clientX, y: ev.clientY, ...hitAt(ev.clientX, ev.clientY) };
       dragRef.current = d; setDrag(d);
+      if (!raf) raf = requestAnimationFrame(tick);
     };
     const end = ev => {
       if (ev.pointerId !== pid) return;
+      if (raf) { cancelAnimationFrame(raf); raf = 0; }
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", end);
       window.removeEventListener("pointercancel", end);
@@ -2685,9 +2719,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               {/* the aisles with nothing on the list yet: tap to add into one, or drop a
                   dragged line on it. "Other" is never a target — it is the don't-know pile. */}
               {(() => {
-                const used = new Set(route.stops.map(st => st.zone.id));
-                const rest = store.walkOrder.filter(id => id !== "overig" && !used.has(id))
-                  .map(id => store.zones.find(z => z.id === id)).filter(Boolean);
+                const rest = emptyZones;
                 if (!rest.length) return null;
                 const openZone = rest.find(z => z.id === aisleAdd);
                 return (
@@ -3286,6 +3318,36 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         onClose={() => setDetailCtx(null)}
         onSaveIngredients={handleSaveIngredients} onSaveRecipe={handleSaveRecipe} />}
 
+      {/* ── drop tray — while a line is dragged, the aisles not on the list yet float
+          at the bottom of the list pane, so any line can be dropped into a NEW aisle
+          without scrolling all the way down to the chips under the list ── */}
+      {drag && emptyZones.length > 0 && (() => {
+        const pane = mainRef.current?.getBoundingClientRect();
+        const bottom = pane ? Math.max(0, window.innerHeight - pane.bottom) : 0;
+        return (
+          <div ref={trayRef} style={{ position: "fixed", left: 0, right: 0, bottom, zIndex: 110,
+            padding: "8px 12px 10px", background: "rgba(255,250,244,.97)", borderTop: `2px dashed ${MATCHA_DP}`,
+            boxShadow: "0 -8px 20px rgba(80,50,20,.10)" }}>
+            <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT, margin: "0 2px 6px" }}>
+              DROP IN AN AISLE NOT ON THE LIST
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 92, overflow: "hidden" }}>
+              {emptyZones.map(z => {
+                const over = drag.over === z.id;
+                return (
+                  <div key={z.id} data-ich-zone={z.id}
+                    style={{ display: "inline-flex", alignItems: "center", gap: 5, minHeight: 38, padding: "6px 12px",
+                      borderRadius: R_PILL, fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap", fontFamily: F_ROUND,
+                      background: over ? MATCHA_DP : "#fff", color: over ? "#fff" : INK_SOFT,
+                      border: `2px dashed ${over ? MATCHA_DP : LINE}` }}>
+                    <I n={zoneIcon(z)} />{z.label}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
       {/* ── drag ghost — follows the finger while a line moves to another aisle ── */}
       {drag && (
         <div aria-hidden="true" style={{ position: "fixed", left: drag.x, top: drag.y, zIndex: 120, pointerEvents: "none",
