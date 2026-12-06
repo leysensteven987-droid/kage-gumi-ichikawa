@@ -1626,18 +1626,26 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // Share the open part of the list as plain text (WhatsApp, Notes, a partner
   // doing the shop). Native share sheet on the phone, clipboard elsewhere.
-  const shareList = useCallback(async () => {
-    const text = shareText(route.stops, `Shopping · week ${viewWk.week} — Jumbo Gent`, it => aisleChecked.has(keyOf(it)));
+  // `leftover` = mid-shop hand-off: only the unticked lines, titled store-neutral
+  // ("still to get"), so someone can pick them up at another shop.
+  const shareList = useCallback(async (leftover = false) => {
+    const isOn = it => aisleChecked.has(keyOf(it));
+    const left = toBuy.filter(it => !isOn(it)).length;
+    const title = leftover
+      ? `Still to get · week ${viewWk.week} (${left} item${left === 1 ? "" : "s"})`
+      : `Shopping · week ${viewWk.week} — Jumbo Gent`;
+    const text = shareText(route.stops, title, isOn);
+    const copied = leftover ? "What's left is copied — paste it in WhatsApp." : "List copied — paste it anywhere.";
     try {
-      if (navigator.share) { await navigator.share({ title: "Shopping list", text }); return; }
+      if (navigator.share) { await navigator.share({ title: leftover ? "Still to get" : "Shopping list", text }); return; }
       await navigator.clipboard.writeText(text);
-      flash("List copied — paste it anywhere.");
+      flash(copied);
     } catch (e) {
       if (e && e.name === "AbortError") return; // closed the share sheet
-      try { await navigator.clipboard.writeText(text); flash("List copied — paste it anywhere."); }
+      try { await navigator.clipboard.writeText(text); flash(copied); }
       catch { flash("Couldn't share the list.", 3000, "error"); }
     }
-  }, [route, viewWk.week, aisleChecked, flash]);
+  }, [route, toBuy, viewWk.week, aisleChecked, flash]);
 
   // Week frame + cook mode's day. Cook mode ALWAYS reads this week; plan + shop
   // follow the viewed week. Auto day = today if something is planned, else the
@@ -2431,7 +2439,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany} />
           </div>
           {total > 0 && (
-            <button className="kg-ich-btn" onClick={shareList} aria-label="Share or copy the shopping list"
+            <button className="kg-ich-btn" onClick={() => shareList(false)} aria-label="Share or copy the shopping list"
               style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: RAMUNE_DP,
                 fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
               <I n="share" />Share list
@@ -2667,6 +2675,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(95,174,119,.34)" }}>
                     <I n="jar" />Put {checkedCount} away in the pantry
                   </button>
+                  {/* mid-shop hand-off: the unticked lines as text for WhatsApp → another store */}
+                  {checkedCount < total && (
+                    <button className="kg-ich-btn" onClick={() => shareList(true)}
+                      aria-label="Share or copy the items not ticked yet"
+                      style={{ width: "100%", marginTop: 6, background: "#fff", border: `2px solid ${MATCHA}`, borderRadius: R_PILL,
+                        color: MATCHA_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
+                      <I n="share" />Share the {total - checkedCount} still to get
+                    </button>
+                  )}
                   <button className="kg-ich-btn" onClick={() => setAisleChecked(new Set())}
                     style={{ width: "100%", marginTop: 6, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
                       color: INK_SOFT, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
