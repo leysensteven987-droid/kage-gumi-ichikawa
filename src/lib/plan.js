@@ -27,6 +27,8 @@ export const DEFAULT_SERVINGS = 2;
 const MAX_ID = 200;
 const MAX_KEYS = 400;
 const MAX_AISLE_PINS = 600;
+const MAX_ORDER_ZONES = 40;
+const MAX_ORDER_PER_ZONE = 200;
 const WEEK_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 const clampServings = (v, fallback) => {
@@ -117,7 +119,24 @@ export function sanitizePlanDoc(doc, today = "") {
     if (typeof v !== "string" || !/^[a-z][a-z-]{0,39}$/.test(v)) continue;
     aisles[k] = v; nA += 1;
   }
-  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles };
+  // in-aisle order: zone id → [normalized item names], the person's own sequence
+  // (dragging a line up/down inside an aisle). Shape-checked + capped; names the
+  // list no longer holds are harmless (the route engine only ranks what is there).
+  const order = {};
+  let nZ = 0;
+  for (const [z, list] of Object.entries(d.order && typeof d.order === "object" && !Array.isArray(d.order) ? d.order : {})) {
+    if (nZ >= MAX_ORDER_ZONES) break;
+    if (typeof z !== "string" || !/^[a-z][a-z-]{0,39}$/.test(z) || !Array.isArray(list)) continue;
+    const seen = new Set();
+    const l = [];
+    for (const k of list) {
+      if (typeof k !== "string" || !k.trim() || k.length > 120 || seen.has(k)) continue;
+      seen.add(k); l.push(k);
+      if (l.length >= MAX_ORDER_PER_ZONE) break;
+    }
+    if (l.length) { order[z] = l; nZ += 1; }
+  }
+  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles, order };
 }
 
 function cleanLine(l) {

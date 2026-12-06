@@ -71,7 +71,10 @@ export function classify(raw, store, pins = null) {
 
 // items: [{ name, qty?, unit? }] (or plain strings). Returns walk-ordered stops.
 // pins: optional per-item aisle overrides (see classify).
-export function buildRoute(items, store, pins = null) {
+// order: optional { zoneId → [normalize(name), …] } — the person's own order inside
+// an aisle (plan doc `order`, set by dragging a line up/down). Ranked lines come
+// first in that order; lines never ranked (new this week) follow in list order.
+export function buildRoute(items, store, pins = null, order = null) {
   const byId = Object.fromEntries(store.zones.map((z) => [z.id, z]));
   const stops = new Map(); // zoneId → { zone, items:[] }
   for (const it of items) {
@@ -80,6 +83,16 @@ export function buildRoute(items, store, pins = null) {
     const zid = classify(name, store, pins);
     if (!stops.has(zid)) stops.set(zid, { zone: byId[zid], items: [] });
     stops.get(zid).items.push(typeof it === "string" ? { name } : it);
+  }
+  if (order) {
+    for (const [zid, st] of stops) {
+      const ranks = Array.isArray(order[zid]) ? order[zid] : null;
+      if (!ranks || !ranks.length) continue;
+      const rank = new Map(ranks.map((k, i) => [k, i]));
+      const rk = (it) => { const r = rank.get(normalize(it.name)); return r == null ? Infinity : r; };
+      // stable: equal ranks (two units of one item, or both unranked) keep list order
+      st.items = st.items.map((it, i) => [it, i]).sort((x, y) => (rk(x[0]) - rk(y[0])) || (x[1] - y[1])).map((p) => p[0]);
+    }
   }
   // order the visited zones by the store's walking sequence
   const ordered = store.walkOrder

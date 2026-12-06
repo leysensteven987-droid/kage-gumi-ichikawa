@@ -252,6 +252,18 @@ const fmtD = d => `${String(d.getDate()).padStart(2, "0")} ${MON_ABBR[d.getMonth
 // day/month — the "needed on" chip on a shopping line (7/12)
 const fmtDM = d => `${d.getDate()}/${d.getMonth() + 1}`;
 const EMPTY_PINS = Object.freeze({});
+// Plan doc with `names` pinned to aisle `zoneId`. A pin that matches where the
+// lexicon would put it anyway is dropped, so the map only holds real fixes.
+function withPins(d, names, zoneId) {
+  const next = { ...(d.aisles || {}) };
+  for (const nm of names) {
+    const k = normalize(nm);
+    if (!k) continue;
+    delete next[k];
+    if (classify(nm, STORE) !== zoneId) next[k] = zoneId;
+  }
+  return { ...d, aisles: next };
+}
 
 // "3 h 40" style duration for the week-stats panel.
 function fmtDur(min) {
@@ -891,17 +903,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // lexicon would put it anyway is dropped, so the map only holds real fixes.
   const aislePins = planDoc.aisles || EMPTY_PINS;
   const pinAisles = useCallback((names, zoneId) => {
-    savePlan(d => {
-      const next = { ...(d.aisles || {}) };
-      for (const nm of names) {
-        const k = normalize(nm);
-        if (!k) continue;
-        delete next[k];
-        if (classify(nm, STORE) !== zoneId) next[k] = zoneId;
-      }
-      return { ...d, aisles: next };
-    });
+    savePlan(d => withPins(d, names, zoneId));
   }, [savePlan]);
+  // In-aisle order — "in THIS aisle I grab them in THIS order", set by dragging a
+  // line up/down (or dropping it at a spot in another aisle). zone → [normalized
+  // names]; synced in the plan doc like the pins, kept for every future list.
+  const aisleOrder = planDoc.order || EMPTY_PINS;
 
   // ── Pantry — the home stock, server-owned (data/pantry.json) with a
   // localStorage MIRROR. The mirror is what makes the aisle safe: if the tunnel
@@ -1495,7 +1502,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // Walk-ordered route over what still has to be BOUGHT — powers the SHOP
   // checklist, the paw-print trail and the floorplan sheet (one shared engine).
-  const route = useMemo(() => buildRoute(toBuy, STORE, aislePins), [toBuy, aislePins]);
+  const route = useMemo(() => buildRoute(toBuy, STORE, aislePins, aisleOrder), [toBuy, aislePins, aisleOrder]);
+  const routeRef = useRef(route);
+  routeRef.current = route; // the drag's drop handler reads the list as it stands at drop time
   const toggleAisle = useCallback(key => {
     setAisleChecked(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
   }, [setAisleChecked]);
@@ -1505,18 +1514,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   );
   const allDone = toBuy.length > 0 && checkedCount === toBuy.length;
 
-  // ── Drag a line to another aisle (wrongly sorted). Pointer events, not HTML5
-  // drag-and-drop: those never fire from a finger on iOS. The grip starts it;
-  // the aisle under the finger (data-ich-zone) is the drop target; near the top
-  // or bottom edge the list scrolls along. The drop pins the item (pinAisles).
-  const [drag, setDrag] = useState(null); // { name, from, x, y, over }
+  // ── Drag a line up/down inside its aisle, or to another aisle (wrongly
+  // sorted). Pointer events, not HTML5 drag-and-drop: those never fire from a
+  // finger on iOS. The grip starts it; the aisle under the finger (data-ich-zone)
+  // is the drop target and the line under it (data-ich-idx, top/bottom half) the
+  // spot; near the top or bottom edge the list scrolls along. A drop in another
+  // aisle pins the item there; a drop at a spot saves that aisle's order.
+  const [drag, setDrag] = useState(null); // { name, from, x, y, over, overIdx, before }
   const dragRef = useRef(null);
   const startDrag = useCallback((e, it, from) => {
     if (e.button != null && e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     const pid = e.pointerId;
     const scroller = mainRef.current;
-    const first = { name: it.name, from, x: e.clientX, y: e.clientY, over: from };
+    const first = { name: it.name, from, x: e.clientX, y: e.clientY, over: from, overIdx: null, before: true };
     dragRef.current = first; setDrag(first);
     // no text selection while a finger/mouse is dragging across the list
     const prevSelect = document.body.style.userSelect;
@@ -1527,12 +1538,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       ev.preventDefault();
       const el = document.elementFromPoint(ev.clientX, ev.clientY);
       const over = el?.closest?.("[data-ich-zone]")?.getAttribute("data-ich-zone") || null;
+      // the line under the finger: drop above it on its top half, below on its bottom half
+      const row = over ? el.closest("[data-ich-idx]") : null;
+      let overIdx = null, before = true;
+      if (row) {
+        overIdx = Number(row.getAttribute("data-ich-idx"));
+        const rr = row.getBoundingClientRect();
+        before = ev.clientY < rr.top + rr.height / 2;
+      }
       if (scroller) {
         const r = scroller.getBoundingClientRect();
         if (ev.clientY < r.top + 70) scroller.scrollTop -= 14;
         else if (ev.clientY > r.bottom - 70) scroller.scrollTop += 14;
       }
-      const d = { ...dragRef.current, x: ev.clientX, y: ev.clientY, over };
+      const d = { ...dragRef.current, x: ev.clientX, y: ev.clientY, over, overIdx, before };
       dragRef.current = d; setDrag(d);
     };
     const end = ev => {
@@ -1544,8 +1563,30 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       document.body.style.webkitUserSelect = prevSelect;
       const d = dragRef.current;
       dragRef.current = null; setDrag(null);
-      if (ev.type === "pointerup" && d && d.over && d.over !== d.from) {
-        pinAisles([d.name], d.over);
+      if (ev.type !== "pointerup" || !d || !d.over) return;
+      const moved = d.over !== d.from;
+      // the target aisle's lines as they stand, one entry per item (two units of
+      // one item share a name), minus the dragged one; then slot it in at the spot
+      const stop = routeRef.current.stops.find(st => st.zone.id === d.over);
+      const me = normalize(d.name);
+      const names = [...new Set((stop ? stop.items : []).map(x => normalize(x.name)))];
+      let nextOrder = null;
+      if (d.overIdx != null && stop && stop.items[d.overIdx]) {
+        const target = normalize(stop.items[d.overIdx].name);
+        if (target !== me) {
+          const rest = names.filter(k => k !== me);
+          const at = rest.indexOf(target) + (d.before ? 0 : 1);
+          rest.splice(at, 0, me);
+          if (moved || rest.join("\n") !== names.join("\n")) nextOrder = rest;
+        }
+      }
+      if (!moved && !nextOrder) return; // dropped where it already was
+      savePlan(doc => {
+        let n = moved ? withPins(doc, [d.name], d.over) : doc;
+        if (nextOrder) n = { ...n, order: { ...(n.order || {}), [d.over]: nextOrder } };
+        return n;
+      });
+      if (moved) {
         const z = STORE.zones.find(zz => zz.id === d.over);
         flash(`${d.name} → ${z ? z.label : "aisle"} — remembered for next time`, 2400);
       }
@@ -1553,7 +1594,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     window.addEventListener("pointermove", move, { passive: false });
     window.addEventListener("pointerup", end);
     window.addEventListener("pointercancel", end);
-  }, [pinAisles, flash]);
+  }, [savePlan, flash]);
   // Add straight into one aisle (the + on an aisle card): same parser as bulk
   // add, and every name is pinned to that aisle.
   const [aisleAdd, setAisleAdd] = useState(null); // zone id with its add row open
@@ -2480,7 +2521,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
             {/* walk-ordered checklist — one card per aisle, the same build as the
                 floorplan sheet (numbered stop, icon, count). Each aisle has its own +
-                to add straight into it; the grip on a line drags it to another aisle
+                to add straight into it; the grip on a line drags it up/down inside the aisle or to another one
                 (the move is remembered). Rows stay 52px whole-row taps. */}
             <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 12px", boxShadow: SHADOW_SOFT }}>
               {route.stops.map((s, i) => {
@@ -2515,10 +2556,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       const key = keyOf(it);
                       const on = aisleChecked.has(key);
                       const dragging = drag && drag.from === zid && drag.name === it.name;
+                      // drop-spot marker: a matcha bar on the edge the line will land against
+                      const spot = drag && !dragging && drag.over === zid && drag.overIdx === j;
                       return (
-                        <label key={`${key}_${j}`} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
-                          style={dragging ? { opacity: 0.35 } : undefined}>
-                          <span role="button" tabIndex={-1} aria-label={`Drag ${it.name} to another aisle`} title="Drag to another aisle"
+                        <label key={`${key}_${j}`} data-ich-idx={j} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
+                          style={dragging ? { opacity: 0.35 }
+                            : spot ? { boxShadow: `inset 0 ${drag.before ? 3 : -3}px 0 ${MATCHA_DP}` } : undefined}>
+                          <span role="button" tabIndex={-1} aria-label={`Drag ${it.name} to reorder or move to another aisle`} title="Drag to reorder, or to another aisle"
                             className="kg-ich-grip" onPointerDown={e => startDrag(e, it, zid)}
                             onClick={e => { e.preventDefault(); e.stopPropagation(); }}>
                             <Icon name="grip" size={16} stroke={2.4} />
@@ -3171,7 +3215,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       )}
 
       {/* ── store floorplan sheet — shares the persisted ticks with SHOP ── */}
-      {showRoute && <RouteSheet items={toBuy} pins={aislePins}
+      {showRoute && <RouteSheet items={toBuy} pins={aislePins} order={aisleOrder}
         checked={aisleChecked} onToggle={toggleAisle} onClose={() => setShowRoute(false)} />}
 
       {/* ── pantry sheet — the stock itself, editable ── */}
@@ -4195,13 +4239,13 @@ function ZoomPane({ svg }) {
 // ─── Store floorplan sheet — the shopping list along the real Jumbo Gent path ─
 // Ticks are the SAME persisted set as the SHOP checklist (checked/onToggle from
 // the parent), so a tick on the map survives closing the sheet AND a reload.
-function RouteSheet({ items, pins, checked, onToggle, onClose }) {
+function RouteSheet({ items, pins, order, checked, onToggle, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const route = useMemo(() => buildRoute(items, STORE, pins), [items, pins]);
+  const route = useMemo(() => buildRoute(items, STORE, pins, order), [items, pins, order]);
   const svg = useMemo(() => buildFloorplanSVG(route), [route]);
   const overig = route.stops.find(s => s.zone.id === "overig");
 

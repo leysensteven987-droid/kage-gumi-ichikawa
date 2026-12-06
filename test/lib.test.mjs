@@ -188,6 +188,27 @@ test("plan doc: aisle pins survive the sanitizer, junk is dropped", () => {
   assert.deepEqual(sanitizePlanDoc({ aisles: ["x"] }, "2026-12-06").aisles, {});
 });
 
+test("route: in-aisle order puts ranked lines first, new lines after in list order", () => {
+  const items = [{ name: "melk" }, { name: "yoghurt" }, { name: "boter" }, { name: "kaas" }];
+  const zid = classify("melk", STORE);
+  // only items that land in the same aisle as melk take part
+  const same = items.filter(it => classify(it.name, STORE) === zid).map(it => it.name);
+  const order = { [zid]: [...same].reverse().slice(0, 2) };
+  const r = buildRoute(items, STORE, null, order);
+  const got = r.stops.find(s => s.zone.id === zid).items.map(it => it.name);
+  const ranked = order[zid];
+  assert.deepEqual(got.slice(0, ranked.length), ranked);
+  assert.deepEqual(got.slice(ranked.length), same.filter(n => !ranked.includes(n)));
+  // no order → list order untouched
+  assert.deepEqual(buildRoute(items, STORE).stops.find(s => s.zone.id === zid).items.map(it => it.name), same);
+});
+
+test("plan doc: in-aisle order survives the sanitizer, junk is dropped", () => {
+  const doc = sanitizePlanDoc({ order: { zuivel: ["melk", "kaas", "melk", "", 7], "Bad Zone": ["x"], brood: "nope", leeg: [] } }, "2026-12-06");
+  assert.deepEqual(doc.order, { zuivel: ["melk", "kaas"] });
+  assert.deepEqual(sanitizePlanDoc({ order: ["x"] }, "2026-12-06").order, {});
+});
+
 test("pantry shelf life follows an aisle pin", async () => {
   const { ageOf } = await import("../src/lib/pantry.js");
   const it = { name: "koffie", added: "2026-12-01" };
