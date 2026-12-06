@@ -5,6 +5,7 @@
   "description": "Turn your recipe library into a weekly plan, a merged shopping list and a walking route through the store.",
   "start_url": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#FFF6EA",
   "theme_color": "#FFF6EA",
   "icons": [

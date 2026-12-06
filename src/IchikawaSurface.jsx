@@ -13,7 +13,8 @@
  * @vibe-author STLE @version 5 @date 21JUL26 @comment Weekrandomizer — "Verras me" vult de hele week (MA–ZO) met 6 willekeurige recepten; het gerecht van dinsdag draait door naar woensdag (1× koken, 2× eten). Weekplan opent van 5 werkdagen naar een volledige 7-daagse week.
  */
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import STORE from "../data/jumbo-gent-store.json";
+import BASE_STORE from "../data/jumbo-gent-store.json";
+import { applyLayout, newCustomId, MIN_W, MIN_H } from "./lib/storeLayout.js";
 import { buildRoute, classify, normalize } from "./lib/jumboRoute.js";
 import {
   planShopping, addStock, takeStock, setStock, removeStock,
@@ -254,13 +255,13 @@ const fmtDM = d => `${d.getDate()}/${d.getMonth() + 1}`;
 const EMPTY_PINS = Object.freeze({});
 // Plan doc with `names` pinned to aisle `zoneId`. A pin that matches where the
 // lexicon would put it anyway is dropped, so the map only holds real fixes.
-function withPins(d, names, zoneId) {
+function withPins(d, names, zoneId, store) {
   const next = { ...(d.aisles || {}) };
   for (const nm of names) {
     const k = normalize(nm);
     if (!k) continue;
     delete next[k];
-    if (classify(nm, STORE) !== zoneId) next[k] = zoneId;
+    if (classify(nm, store) !== zoneId) next[k] = zoneId;
   }
   return { ...d, aisles: next };
 }
@@ -902,8 +903,16 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // plan doc and kept for every future list. A pin that matches where the
   // lexicon would put it anyway is dropped, so the map only holds real fixes.
   const aislePins = planDoc.aisles || EMPTY_PINS;
+  // The store as the person tuned it (floorplan boxes, aisle names/icons, added /
+  // hidden aisles, walk order) — the shipped Jumbo file + plan doc `layout`.
+  const store = useMemo(() => applyLayout(BASE_STORE, planDoc.layout), [planDoc.layout]);
+  const storeRef = useRef(store);
+  storeRef.current = store;
   const pinAisles = useCallback((names, zoneId) => {
-    savePlan(d => withPins(d, names, zoneId));
+    savePlan(d => withPins(d, names, zoneId, storeRef.current));
+  }, [savePlan]);
+  const saveLayout = useCallback(layout => {
+    savePlan(d => ({ ...d, layout }));
   }, [savePlan]);
   // In-aisle order — "in THIS aisle I grab them in THIS order", set by dragging a
   // line up/down (or dropping it at a spot in another aisle). zone → [normalized
@@ -1055,6 +1064,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [favOnly, setFavOnly]   = useState(false); // ★ favourites filter
   const [sortBy, setSortBy]     = useState("az");  // az | quick | stale | new
   const [showRoute, setShowRoute] = useState(false); // floorplan sheet open?
+  const [showSetup, setShowSetup] = useState(false); // store setup (floorplan / aisles / walk order) open?
   const [tag, setTag]           = useState("all"); // library filter (recipe tags)
   const [cat, setCat]           = useState("all"); // main-ingredient filter
   const [search, setSearch]     = useState("");    // keyword search
@@ -1502,7 +1512,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // Walk-ordered route over what still has to be BOUGHT — powers the SHOP
   // checklist, the paw-print trail and the floorplan sheet (one shared engine).
-  const route = useMemo(() => buildRoute(toBuy, STORE, aislePins, aisleOrder), [toBuy, aislePins, aisleOrder]);
+  const route = useMemo(() => buildRoute(toBuy, store, aislePins, aisleOrder), [toBuy, store, aislePins, aisleOrder]);
   const routeRef = useRef(route);
   routeRef.current = route; // the drag's drop handler reads the list as it stands at drop time
   const toggleAisle = useCallback(key => {
@@ -1582,12 +1592,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       }
       if (!moved && !nextOrder) return; // dropped where it already was
       savePlan(doc => {
-        let n = moved ? withPins(doc, [d.name], d.over) : doc;
+        let n = moved ? withPins(doc, [d.name], d.over, storeRef.current) : doc;
         if (nextOrder) n = { ...n, order: { ...(n.order || {}), [d.over]: nextOrder } };
         return n;
       });
       if (moved) {
-        const z = STORE.zones.find(zz => zz.id === d.over);
+        const z = storeRef.current.zones.find(zz => zz.id === d.over);
         flash(`${d.name} → ${z ? z.label : "aisle"} — remembered for next time`, 2400);
       }
     };
@@ -2626,8 +2636,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   dragged line on it. "Other" is never a target — it is the don't-know pile. */}
               {(() => {
                 const used = new Set(route.stops.map(st => st.zone.id));
-                const rest = STORE.walkOrder.filter(id => id !== "overig" && !used.has(id))
-                  .map(id => STORE.zones.find(z => z.id === id)).filter(Boolean);
+                const rest = store.walkOrder.filter(id => id !== "overig" && !used.has(id))
+                  .map(id => store.zones.find(z => z.id === id)).filter(Boolean);
                 if (!rest.length) return null;
                 const openZone = rest.find(z => z.id === aisleAdd);
                 return (
@@ -2715,7 +2725,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <SecTag onCard k="jar" label="Already yours" right={`${covered.length} NOT REBOUGHT`} />
             {covered.map((it, i) => {
               const held = pantryBy.get(stockKey(it.name, it.unit));
-              const age = held ? ageOf(held, today, STORE, aislePins) : null;
+              const age = held ? ageOf(held, today, store, aislePins) : null;
               return (
                 <div key={`${keyOf(it)}_${i}`} style={{ display: "flex", alignItems: "center", gap: 9, minHeight: 44,
                   padding: "4px 0", borderBottom: i < covered.length - 1 ? `1px solid ${LINE}` : "none" }}>
@@ -2946,6 +2956,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         @keyframes ichFade{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
         @keyframes ichPop{from{opacity:0;transform:scale(0.94)}to{opacity:1;transform:scale(1)}}
         @keyframes ichBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+        .kg-ich-rotate{display:none;}
+        @media (orientation: landscape) and (max-height: 520px) and (pointer: coarse){
+          .kg-ich-rotate{display:flex;position:absolute;inset:0;z-index:500;flex-direction:column;align-items:center;justify-content:center;
+            text-align:center;background:${RICE};color:${INK};padding:24px;}
+        }
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
         .kg-ichikawa *{box-sizing:border-box;}
@@ -3232,11 +3247,23 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       )}
 
       {/* ── store floorplan sheet — shares the persisted ticks with SHOP ── */}
-      {showRoute && <RouteSheet items={toBuy} pins={aislePins} order={aisleOrder}
+      {showRoute && <RouteSheet store={store} items={toBuy} pins={aislePins} order={aisleOrder}
+        onSetup={() => { setShowRoute(false); setShowSetup(true); }}
         checked={aisleChecked} onToggle={toggleAisle} onClose={() => setShowRoute(false)} />}
 
+      {/* ── store setup — floorplan boxes, aisle names/icons, walk order ── */}
+      {showSetup && <StoreSetupSheet base={BASE_STORE} layout={planDoc.layout} onSave={saveLayout} onClose={() => setShowSetup(false)} />}
+
+      {/* ── keep portrait: iPhone ignores the manifest lock, so a sideways phone gets this
+          instead of a squashed app (CSS shows it only for a short, touch, landscape screen) ── */}
+      <div className="kg-ich-rotate" role="alert" aria-live="polite">
+        <Paw size={40} color={ACCENT_DP} />
+        <div style={{ fontFamily: F_DISPLAY, fontSize: 20, fontWeight: 800, marginTop: 10 }}>Turn your phone upright</div>
+        <div style={{ fontSize: 14, color: INK_SOFT, marginTop: 4 }}>Ichikawa works in portrait</div>
+      </div>
+
       {/* ── pantry sheet — the stock itself, editable ── */}
-      {showPantry && <PantrySheet items={pantry} today={today} pins={aislePins}
+      {showPantry && <PantrySheet store={store} items={pantry} today={today} pins={aislePins}
         onSet={(key, qty) => savePantry(cur => setStock(cur, key, qty, today))}
         onRemove={key => savePantry(cur => removeStock(cur, key))}
         onRemoveMany={keys => savePantry(cur => keys.reduce((acc, k) => removeStock(acc, k), cur))}
@@ -4072,7 +4099,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
 // ─── Jumbo Gent floorplan SVG builder ────────────────────────────────────────
 // Same rendering as the standalone _output/ichikawa/route-map artifact — kept in
 // sync by hand. Builds a schematic plan: needed zones lit + numbered, the dashed
-// walking path ENTRANCE → stops → Checkouts. STORE + engine are the shared sources.
+// walking path ENTRANCE → stops → Checkouts. The (tuned) store + engine are the shared sources.
 const _esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 function _wrapLabel(label) {
   if (label.length <= 15) return [label];
@@ -4102,29 +4129,29 @@ function _zoneRect(z, active, num, count) {
 function _endpointBox(e, color) {
   return `<g><rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" rx="12" fill="${color}" opacity="0.92"/><text x="${e.cx}" y="${e.cy + 6}" text-anchor="middle" font-size="16" font-weight="800" fill="#fff">${_esc(e.label)}</text></g>`;
 }
-function buildFloorplanSVG(route) {
+function buildFloorplanSVG(route, store) {
   const need = new Set(route.stops.map(s => s.zone.id));
   const numOf = {}; route.stops.forEach((s, i) => { numOf[s.zone.id] = i + 1; });
-  const [vw, vh] = [STORE.viewBox[2], STORE.viewBox[3]];
+  const [vw, vh] = [store.viewBox[2], store.viewBox[3]];
   let svg = `<svg viewBox="0 0 ${vw} ${vh}" width="100%" role="img" aria-label="Floorplan of Jumbo Gent with the walking route">`;
   svg += `<defs><marker id="ichArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#3F8F5A"/></marker></defs>`;
   // the real building is a slanted trapezoid (entrance wall runs diagonally) — draw its outline
   // when the store file carries one, else the old plain rounded box
-  svg += STORE.outline
-    ? `<polygon points="${STORE.outline.map(p => p.join(",")).join(" ")}" fill="#fff" stroke="${LINE}" stroke-width="2.5" stroke-linejoin="round"/>`
+  svg += store.outline
+    ? `<polygon points="${store.outline.map(p => p.join(",")).join(" ")}" fill="#fff" stroke="${LINE}" stroke-width="2.5" stroke-linejoin="round"/>`
     : `<rect x="8" y="8" width="${vw - 16}" height="${vh - 16}" rx="22" fill="#fff" stroke="${LINE}" stroke-width="2"/>`;
   // non-shopping landmarks (picnic area, service desk…) — faint, orientation only
-  for (const l of STORE.landmarks || []) {
+  for (const l of store.landmarks || []) {
     svg += `<g opacity="0.8"><rect x="${l.x}" y="${l.y}" width="${l.w}" height="${l.h}" rx="10" fill="none" stroke="${LINE}" stroke-width="1.5" stroke-dasharray="4 4"/>`
       + `<text x="${l.x + l.w / 2}" y="${l.y + l.h / 2 + 4}" text-anchor="middle" font-size="11" font-weight="600" fill="${INK_SOFT}">${_esc(l.label)}</text></g>`;
   }
-  for (const z of STORE.zones) {
+  for (const z of store.zones) {
     if (z.id === "overig" && !need.has("overig")) continue;
     const s = route.stops.find(st => st.zone.id === z.id);
     svg += _zoneRect(z, need.has(z.id), numOf[z.id], s ? s.items.length : 0);
   }
-  svg += _endpointBox(STORE.endpoints.ingang, LACQUER);
-  svg += _endpointBox(STORE.endpoints.kassa, MATCHA_DP);
+  svg += _endpointBox(store.endpoints.ingang, LACQUER);
+  svg += _endpointBox(store.endpoints.kassa, MATCHA_DP);
   if (route.stops.length) {
     const pts = route.path.map(p => [p.cx, p.cy]);
     let d = `M ${pts[0][0]} ${pts[0][1]}`;
@@ -4256,14 +4283,14 @@ function ZoomPane({ svg }) {
 // ─── Store floorplan sheet — the shopping list along the real Jumbo Gent path ─
 // Ticks are the SAME persisted set as the SHOP checklist (checked/onToggle from
 // the parent), so a tick on the map survives closing the sheet AND a reload.
-function RouteSheet({ items, pins, order, checked, onToggle, onClose }) {
+function RouteSheet({ store, items, pins, order, checked, onToggle, onSetup, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-  const route = useMemo(() => buildRoute(items, STORE, pins, order), [items, pins, order]);
-  const svg = useMemo(() => buildFloorplanSVG(route), [route]);
+  const route = useMemo(() => buildRoute(items, store, pins, order), [items, store, pins, order]);
+  const svg = useMemo(() => buildFloorplanSVG(route, store), [route, store]);
   const overig = route.stops.find(s => s.zone.id === "overig");
 
   return (
@@ -4287,6 +4314,11 @@ function RouteSheet({ items, pins, order, checked, onToggle, onClose }) {
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14,
           padding: "16px 16px 20px" }}>
           <ZoomPane svg={svg} />
+          <button className="kg-ich-btn" onClick={onSetup}
+            style={{ alignSelf: "center", display: "inline-flex", alignItems: "center", gap: 6, minHeight: 40, padding: "6px 16px",
+              borderRadius: R_PILL, fontSize: 13, fontWeight: 800, background: "#fff", color: MATCHA_DP, border: `2px solid ${LINE}` }}>
+            <Icon name="edit" size={15} stroke={2.4} />Fine-tune the store · aisles · walk order
+          </button>
           <div>
             {route.stops.map((s, i) => (
               <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 13px", marginBottom: 10, background: "#FFFCF8" }}>
@@ -4312,6 +4344,360 @@ function RouteSheet({ items, pins, order, checked, onToggle, onClose }) {
                 </ul>
               </div>
             ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── 店 STORE SETUP — fine-tune the floorplan, the aisles and the walk order ─────
+// Everything lands in the plan doc `layout` (src/lib/storeLayout.js), synced like
+// the pins, on top of the shipped Jumbo file — "Reset" drops back to it.
+//   map:   tap a box to pick it, drag to move, pull the round corner to resize;
+//          the nudge pad under the map does the same in 5-unit steps (fingers are
+//          wide, aisles are small). 2× zooms the map; empty floor scrolls it.
+//   list:  the aisles in the order you walk them — grip drags, name renames on
+//          leaving the field, the icon opens a picker, Hide sends an aisle's items
+//          to Other (Show brings it back), your own aisles can be deleted.
+const SETUP_ICONS = ["carrot", "cheese", "meat", "chicken", "fish", "bread", "milk", "leaf", "coffee", "pasta", "curry",
+  "shaker", "candy", "wine", "bottle", "snow", "jar", "plate", "salad", "burger", "pot", "basket", "sparkle", "question"];
+const NUDGE = 5;
+const isEndpoint = id => id === "ingang" || id === "kassa";
+
+// immutable patch of one box / aisle in a layout draft
+function patchLayout(L, id, patch) {
+  if (isEndpoint(id)) return { ...L, endpoints: { ...(L.endpoints || {}), [id]: { ...(L.endpoints?.[id] || {}), ...patch } } };
+  if ((L.custom || []).some(c => c.id === id)) return { ...L, custom: L.custom.map(c => (c.id === id ? { ...c, ...patch } : c)) };
+  const cur = { ...((L.zones || {})[id] || {}), ...patch };
+  for (const k of Object.keys(cur)) if (cur[k] === undefined) delete cur[k];
+  const zones = { ...(L.zones || {}) };
+  if (Object.keys(cur).length) zones[id] = cur; else delete zones[id];
+  return { ...L, zones };
+}
+
+function StoreSetupSheet({ base, layout, onSave, onClose }) {
+  useEffect(() => {
+    const onKey = e => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const [draft, setDraftState] = useState(() => layout || {});
+  const draftRef = useRef(draft);
+  const setDraft = L => { draftRef.current = L; setDraftState(L); };
+  const commit = L => { setDraft(L); onSave(L); };
+  const eff = useMemo(() => applyLayout(base, draft), [base, draft]);
+  const [sel, setSel] = useState(null);      // selected zone id / "ingang" / "kassa"
+  const [zoom, setZoom] = useState(1);
+  const [iconFor, setIconFor] = useState(null);
+  const [armReset, setArmReset] = useState(false);
+  const svgRef = useRef(null);
+  const [vw, vh] = [base.viewBox[2], base.viewBox[3]];
+
+  const boxOf = id => (isEndpoint(id) ? eff.endpoints[id] : eff.zones.find(z => z.id === id)) || null;
+  const labelOf = id => (id === "ingang" ? "Entrance" : id === "kassa" ? "Checkouts" : boxOf(id)?.label || "");
+  const setBox = (L, id, b) => patchLayout(L, id, {
+    x: Math.round(b.x), y: Math.round(b.y), w: Math.round(Math.max(MIN_W, b.w)), h: Math.round(Math.max(MIN_H, b.h)) });
+
+  // ── map: move / resize by pointer, in viewBox units ──
+  const toSvg = (cx, cy) => {
+    const svg = svgRef.current;
+    const m = svg?.getScreenCTM();
+    if (!m) return { x: 0, y: 0 };
+    const p = svg.createSVGPoint(); p.x = cx; p.y = cy;
+    const q = p.matrixTransform(m.inverse());
+    return { x: q.x, y: q.y };
+  };
+  const startBox = (e, id, mode) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    setSel(id); setIconFor(null);
+    const b0 = boxOf(id);
+    if (!b0) return;
+    const pid = e.pointerId;
+    const p0 = toSvg(e.clientX, e.clientY);
+    let movedAny = false;
+    const move = ev => {
+      if (ev.pointerId !== pid) return;
+      ev.preventDefault();
+      const p = toSvg(ev.clientX, ev.clientY);
+      const dx = p.x - p0.x, dy = p.y - p0.y;
+      if (!movedAny && Math.hypot(dx, dy) < 3) return; // a tap only selects
+      movedAny = true;
+      const b = mode === "size"
+        ? { x: b0.x, y: b0.y, w: Math.min(vw - b0.x, b0.w + dx), h: Math.min(vh - b0.y, b0.h + dy) }
+        : { x: Math.min(vw - b0.w, Math.max(0, b0.x + dx)), y: Math.min(vh - b0.h, Math.max(0, b0.y + dy)), w: b0.w, h: b0.h };
+      setDraft(setBox(draftRef.current, id, b));
+    };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      if (movedAny) onSave(draftRef.current);
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+  const nudge = (dx, dy, dw, dh) => {
+    const b = boxOf(sel);
+    if (!b) return;
+    commit(setBox(draftRef.current, sel, {
+      x: Math.min(vw - b.w, Math.max(0, b.x + dx)), y: Math.min(vh - b.h, Math.max(0, b.y + dy)),
+      w: Math.min(vw - b.x, b.w + dw), h: Math.min(vh - b.y, b.h + dh) }));
+  };
+
+  // ── list: walk order, rename, icon, hide / delete, add ──
+  const walk = eff.walkOrder.filter(id => id !== "overig");
+  const customIds = new Set((draft.custom || []).map(c => c.id));
+  const hidden = base.zones.filter(z => draft.zones?.[z.id]?.hidden);
+  const [wdrag, setWdrag] = useState(null); // { id, over, before, y }
+  const wdragRef = useRef(null);
+  const startWalkDrag = (e, id) => {
+    if (e.button != null && e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const pid = e.pointerId;
+    const first = { id, over: null, before: true };
+    wdragRef.current = first; setWdrag(first);
+    const move = ev => {
+      if (ev.pointerId !== pid) return;
+      ev.preventDefault();
+      const row = document.elementFromPoint(ev.clientX, ev.clientY)?.closest?.("[data-walk-id]");
+      let over = null, before = true;
+      if (row) {
+        over = row.getAttribute("data-walk-id");
+        const r = row.getBoundingClientRect();
+        before = ev.clientY < r.top + r.height / 2;
+      }
+      const d = { ...wdragRef.current, over, before };
+      wdragRef.current = d; setWdrag(d);
+    };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      const d = wdragRef.current;
+      wdragRef.current = null; setWdrag(null);
+      if (ev.type !== "pointerup" || !d || !d.over || d.over === d.id) return;
+      const rest = walk.filter(w => w !== d.id);
+      rest.splice(rest.indexOf(d.over) + (d.before ? 0 : 1), 0, d.id);
+      if (rest.join() !== walk.join()) commit({ ...draftRef.current, walk: rest });
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+  };
+  const rename = (id, v) => {
+    const label = v.trim().slice(0, 40);
+    const shipped = base.zones.find(z => z.id === id);
+    if (!label || label === boxOf(id)?.label) return;
+    commit(patchLayout(draftRef.current, id, { label: shipped && label === shipped.label ? undefined : label }));
+  };
+  const setIcon = (id, icon) => { commit(patchLayout(draftRef.current, id, { icon })); setIconFor(null); };
+  const hide = id => { commit(patchLayout(draftRef.current, id, { hidden: true })); if (sel === id) setSel(null); };
+  const show = id => commit(patchLayout(draftRef.current, id, { hidden: undefined }));
+  const del = id => {
+    const L = draftRef.current;
+    commit({ ...L, custom: (L.custom || []).filter(c => c.id !== id), walk: (L.walk || []).filter(w => w !== id) });
+    if (sel === id) setSel(null);
+  };
+  const addAisle = () => {
+    const L = draftRef.current;
+    const id = newCustomId(new Set([...base.zones.map(z => z.id), ...customIds]));
+    const c = { id, label: "New aisle", icon: "basket", x: Math.round(vw / 2 - 75), y: Math.round(vh / 2 - 45), w: 150, h: 90 };
+    commit({ ...L, custom: [...(L.custom || []), c] });
+    setSel(id);
+  };
+  const reset = () => {
+    if (!armReset) { setArmReset(true); setTimeout(() => setArmReset(false), 3000); return; }
+    setArmReset(false); setSel(null); commit({});
+  };
+
+  // empty floor: a tap clears the pick, a drag scrolls the zoomed map
+  const mapBoxRef = useRef(null);
+  const panFloor = e => {
+    if (e.target.closest("g")) return;
+    setSel(null); setIconFor(null);
+    const box = mapBoxRef.current;
+    if (!box) return;
+    const pid = e.pointerId, x0 = e.clientX, y0 = e.clientY, sl = box.scrollLeft, st = box.scrollTop;
+    const move = ev => { if (ev.pointerId !== pid) return; box.scrollLeft = sl - (ev.clientX - x0); box.scrollTop = st - (ev.clientY - y0); };
+    const end = ev => {
+      if (ev.pointerId !== pid) return;
+      window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); window.removeEventListener("pointercancel", end);
+    };
+    window.addEventListener("pointermove", move); window.addEventListener("pointerup", end); window.addEventListener("pointercancel", end);
+  };
+  const selBox = sel ? boxOf(sel) : null;
+  const handleR = 26 / zoom; // finger-sized corner handle, in viewBox units
+  const padBtn = { width: 40, height: 40, minHeight: 40, padding: 0, borderRadius: 12, background: "#fff", color: ACCENT_DP,
+    border: `2px solid ${LINE}`, fontWeight: 800, fontSize: 15, display: "inline-flex", alignItems: "center", justifyContent: "center" };
+  const sectionHd = { fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT, margin: "4px 2px 8px" };
+
+  const zoneShape = (z, endpoint) => {
+    const on = sel === z.id;
+    const fill = endpoint ? (z.id === "ingang" ? LACQUER : MATCHA_DP) : on ? "#E8F6EC" : "#FBF3E8";
+    const label = endpoint ? (z.id === "ingang" ? "ENTRANCE" : "CHECKOUTS") : z.label;
+    const fs = Math.max(14, Math.min(22, z.w / 6));
+    const maxCh = Math.max(3, Math.floor(z.w / (fs * 0.58)));
+    return (
+      <g key={z.id} style={{ cursor: "move" }} onPointerDown={e => startBox(e, z.id, "move")}>
+        <rect x={z.x} y={z.y} width={z.w} height={z.h} rx="12" fill={fill} fillOpacity={endpoint ? 0.92 : 1}
+          stroke={on ? ACCENT_DP : LINE} strokeWidth={on ? 5 : 2} />
+        <text x={z.x + z.w / 2} y={z.y + z.h / 2 + fs / 3} textAnchor="middle" fontSize={fs} fontWeight="800"
+          fill={endpoint ? "#fff" : on ? ACCENT_DP : INK_SOFT} style={{ pointerEvents: "none", userSelect: "none" }}>
+          {label.length > maxCh ? label.slice(0, maxCh - 1) + "…" : label}
+        </text>
+      </g>
+    );
+  };
+
+  return (
+    <div onClick={onClose} className="kg-ich-overlay" style={{ position: "absolute", inset: 0, zIndex: 86, background: "rgba(75,59,66,.42)",
+      display: "flex", alignItems: "flex-end", justifyContent: "center", animation: "ichFade .18s ease" }}>
+      <div onClick={e => e.stopPropagation()} role="dialog" aria-label="Store setup" className="kg-ich-sheet"
+        style={{ width: "100%", maxWidth: 640, maxHeight: "94%", background: CARD,
+          borderRadius: `${R_LG}px ${R_LG}px 0 0`, overflow: "hidden", display: "flex", flexDirection: "column",
+          animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
+        <div style={{ position: "relative", padding: "10px 20px 14px", background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff" }}>
+          <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(255,255,255,.45)", margin: "0 auto 10px" }} />
+          <CloseButton onClick={onClose} />
+          <div style={{ fontFamily: F_DISPLAY, fontSize: 18, fontWeight: 800, paddingRight: 44 }}><I n="edit" />Set up the store</div>
+          <div style={{ fontSize: 13, opacity: .95, marginTop: 2 }}>Move and size the aisles, rename them, set the order you walk</div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "14px 14px 22px" }}>
+          {/* ── the map ── */}
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+            <div style={{ ...sectionHd, margin: 0 }}>FLOORPLAN</div>
+            <span style={{ marginLeft: "auto", display: "inline-flex", gap: 6 }}>
+              {[1, 2].map(zz => (
+                <button key={zz} className="kg-ich-btn" onClick={() => setZoom(zz)} aria-pressed={zoom === zz}
+                  style={{ minHeight: 32, padding: "4px 12px", borderRadius: R_PILL, fontSize: 12, fontWeight: 800,
+                    background: zoom === zz ? MATCHA_DP : "#fff", color: zoom === zz ? "#fff" : INK_SOFT, border: `2px solid ${zoom === zz ? MATCHA_DP : LINE}` }}>
+                  {zz}×
+                </button>
+              ))}
+            </span>
+          </div>
+          <div ref={mapBoxRef} style={{ overflow: "auto", maxHeight: "52vh", borderRadius: 14, border: `1px solid ${LINE}`, background: "#FFFCF8" }}>
+            <svg ref={svgRef} viewBox={`0 0 ${vw} ${vh}`} style={{ display: "block", width: `${zoom * 100}%`, height: "auto", touchAction: "none" }}
+              onPointerDown={panFloor}>
+              {base.outline
+                ? <polygon points={base.outline.map(p => p.join(",")).join(" ")} fill="#fff" stroke={LINE} strokeWidth="2.5" strokeLinejoin="round" />
+                : <rect x="8" y="8" width={vw - 16} height={vh - 16} rx="22" fill="#fff" stroke={LINE} strokeWidth="2" />}
+              {eff.zones.map(z => zoneShape(z, false))}
+              {zoneShape({ ...eff.endpoints.ingang, id: "ingang" }, true)}
+              {zoneShape({ ...eff.endpoints.kassa, id: "kassa" }, true)}
+              {selBox && (
+                <g style={{ cursor: "nwse-resize" }} onPointerDown={e => startBox(e, sel, "size")}>
+                  <circle cx={selBox.x + selBox.w} cy={selBox.y + selBox.h} r={handleR * 1.6} fill="transparent" />
+                  <circle cx={selBox.x + selBox.w} cy={selBox.y + selBox.h} r={handleR / 1.6} fill="#fff" stroke={ACCENT_DP} strokeWidth={5 / zoom} />
+                </g>
+              )}
+            </svg>
+          </div>
+          {/* ── nudge pad for the picked box ── */}
+          {selBox ? (
+            <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", margin: "10px 2px 4px" }}>
+              <div style={{ fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, flex: "1 1 100%" }}>
+                {!isEndpoint(sel) && <I n={zoneIcon(selBox)} />}{labelOf(sel)}
+              </div>
+              <span style={{ display: "inline-flex", gap: 4 }} aria-label="Move">
+                <button className="kg-ich-btn" style={padBtn} aria-label="Move left" onClick={() => nudge(-NUDGE, 0, 0, 0)}>←</button>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Move up" onClick={() => nudge(0, -NUDGE, 0, 0)}>↑</button>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Move down" onClick={() => nudge(0, NUDGE, 0, 0)}>↓</button>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Move right" onClick={() => nudge(NUDGE, 0, 0, 0)}>→</button>
+              </span>
+              <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }} aria-label="Size">
+                <span style={{ fontSize: 11, fontWeight: 800, color: INK_SOFT }}>W</span>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Narrower" onClick={() => nudge(0, 0, -NUDGE, 0)}>−</button>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Wider" onClick={() => nudge(0, 0, NUDGE, 0)}>+</button>
+                <span style={{ fontSize: 11, fontWeight: 800, color: INK_SOFT, marginLeft: 4 }}>H</span>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Shorter" onClick={() => nudge(0, 0, 0, -NUDGE)}>−</button>
+                <button className="kg-ich-btn" style={padBtn} aria-label="Taller" onClick={() => nudge(0, 0, 0, NUDGE)}>+</button>
+              </span>
+            </div>
+          ) : (
+            <div style={{ fontSize: 12.5, color: INK_SOFT, margin: "8px 2px 4px" }}>Tap a box to move or resize it.</div>
+          )}
+
+          {/* ── aisles in walk order ── */}
+          <div style={{ ...sectionHd, marginTop: 16 }}>AISLES · THE ORDER YOU WALK</div>
+          {walk.map((id, i) => {
+            const z = boxOf(id);
+            if (!z) return null;
+            const spot = wdrag && wdrag.over === id && wdrag.id !== id;
+            const dragging = wdrag && wdrag.id === id;
+            return (
+              <div key={id} data-walk-id={id}>
+                <div onClick={() => setSel(id)}
+                  style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 52, padding: "4px 6px", borderRadius: 12,
+                    background: sel === id ? "#E8F6EC" : "transparent", opacity: dragging ? 0.35 : 1,
+                    boxShadow: spot ? `inset 0 ${wdrag.before ? 3 : -3}px 0 ${MATCHA_DP}` : undefined }}>
+                  <span role="button" tabIndex={-1} aria-label={`Drag ${z.label} to change the walk order`} className="kg-ich-grip"
+                    onPointerDown={e => startWalkDrag(e, id)} onClick={e => e.stopPropagation()}>
+                    <Icon name="grip" size={16} stroke={2.4} />
+                  </span>
+                  <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: ACCENT, color: "#fff",
+                    fontSize: 12.5, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
+                  <button className="kg-ich-btn" aria-label={`Change the icon of ${z.label}`} onClick={e => { e.stopPropagation(); setIconFor(iconFor === id ? null : id); }}
+                    style={{ ...padBtn, width: 38, height: 38, minHeight: 38, borderColor: iconFor === id ? MATCHA_DP : LINE }}>
+                    <Icon name={zoneIcon(z)} size={18} stroke={2} />
+                  </button>
+                  <input key={`${id}:${z.label}`} defaultValue={z.label} aria-label={`Name of aisle ${i + 1}`} maxLength={40}
+                    onClick={e => e.stopPropagation()} onBlur={e => rename(id, e.target.value)}
+                    onKeyDown={e => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                    style={{ flex: 1, minWidth: 0, fontSize: 16, fontWeight: 700, color: INK, fontFamily: F_ROUND,
+                      border: `1.5px solid ${LINE}`, borderRadius: 10, padding: "7px 10px", background: "#fff" }} />
+                  {customIds.has(id)
+                    ? <button className="kg-ich-btn" aria-label={`Delete ${z.label}`} onClick={e => { e.stopPropagation(); del(id); }}
+                        style={{ ...padBtn, color: AZUKI }}><Icon name="trash" size={16} stroke={2.2} /></button>
+                    : <button className="kg-ich-btn" aria-label={`Hide ${z.label}`} onClick={e => { e.stopPropagation(); hide(id); }}
+                        style={{ ...padBtn, width: "auto", padding: "0 10px", fontSize: 12, color: INK_SOFT }}>Hide</button>}
+                </div>
+                {iconFor === id && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 6px 10px 70px" }}>
+                    {SETUP_ICONS.map(n => (
+                      <button key={n} className="kg-ich-btn" aria-label={n} onClick={() => setIcon(id, n)}
+                        style={{ ...padBtn, width: 38, height: 38, minHeight: 38, background: zoneIcon(z) === n ? "#E8F6EC" : "#fff",
+                          borderColor: zoneIcon(z) === n ? MATCHA_DP : LINE }}>
+                        <Icon name={n} size={18} stroke={2} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <div style={{ fontSize: 12, color: INK_SOFT, margin: "6px 2px 0" }}>Other (things the app can't place) always comes last.</div>
+          <button className="kg-ich-btn" onClick={addAisle}
+            style={{ marginTop: 12, display: "inline-flex", alignItems: "center", gap: 6, minHeight: 44, padding: "8px 16px",
+              borderRadius: R_PILL, fontSize: 14, fontWeight: 800, background: "#fff", color: MATCHA_DP, border: `2px solid ${MATCHA_DP}` }}>
+            <Icon name="plus" size={16} stroke={2.4} />Add an aisle
+          </button>
+
+          {hidden.length > 0 && (
+            <>
+              <div style={{ ...sectionHd, marginTop: 18 }}>HIDDEN · THEIR ITEMS GO TO OTHER</div>
+              {hidden.map(z => (
+                <div key={z.id} style={{ display: "flex", alignItems: "center", gap: 10, minHeight: 46, padding: "2px 6px", color: INK_SOFT }}>
+                  <Icon name={zoneIcon(z)} size={18} stroke={2} />
+                  <span style={{ flex: 1, fontWeight: 700 }}>{z.label}</span>
+                  <button className="kg-ich-btn" onClick={() => show(z.id)}
+                    style={{ ...padBtn, width: "auto", padding: "0 12px", fontSize: 12, color: MATCHA_DP }}>Show</button>
+                </div>
+              ))}
+            </>
+          )}
+
+          <div style={{ borderTop: `1px solid ${LINE}`, marginTop: 20, paddingTop: 14, display: "flex", justifyContent: "center" }}>
+            <button className="kg-ich-btn" onClick={reset}
+              style={{ minHeight: 40, padding: "6px 16px", borderRadius: R_PILL, fontSize: 13, fontWeight: 800,
+                background: armReset ? AZUKI : "#fff", color: armReset ? "#fff" : AZUKI, border: `2px solid ${AZUKI}` }}>
+              {armReset ? "Tap again to reset everything" : "Reset to the Jumbo layout"}
+            </button>
           </div>
         </div>
       </div>
@@ -4514,15 +4900,15 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   );
 }
 
-function PantrySheet({ items, today, pins, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
+function PantrySheet({ store, items, today, pins, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
   useEffect(() => {
     const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const route = useMemo(() => buildRoute(items, STORE, pins), [items, pins]);
-  const stale = useMemo(() => items.filter(it => ageOf(it, today, STORE, pins).stale), [items, today, pins]);
+  const route = useMemo(() => buildRoute(items, store, pins), [items, store, pins]);
+  const stale = useMemo(() => items.filter(it => ageOf(it, today, store, pins).stale), [items, today, store, pins]);
 
   const [nm, setNm] = useState("");
   const [q, setQ]   = useState("");
@@ -4592,7 +4978,7 @@ function PantrySheet({ items, today, pins, onSet, onRemove, onRemoveMany, onAdd,
               </div>
               {s.items.map((it, j) => {
                 const key = stockKey(it.name, it.unit);
-                const age = ageOf(it, today, STORE, pins);
+                const age = ageOf(it, today, store, pins);
                 const step = stepFor(it.unit);
                 return (
                   <div key={`${key}_${j}`} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 52,

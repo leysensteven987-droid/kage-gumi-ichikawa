@@ -113,4 +113,4 @@ export const ZONE_ICON = {
   "wereld-oosters": "curry", "kruiden-conserven": "shaker", "snoep-noten": "candy", dranken: "wine",
   "non-food": "bottle", diepvries: "snow", overig: "question",
 };
-export const zoneIcon = (zone) => ZONE_ICON[zone?.id] || "basket";
+export const zoneIcon = (zone) => zone?.icon || ZONE_ICON[zone?.id] || "basket"; // a tuned aisle carries its own icon

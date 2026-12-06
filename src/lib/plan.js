@@ -21,6 +21,7 @@
  * it through.
  */
 
+import { sanitizeLayout } from "./storeLayout.js";
 export const DAYS = 7;
 export const MAX_SERVINGS = 24;
 export const DEFAULT_SERVINGS = 2;
@@ -136,7 +137,10 @@ export function sanitizePlanDoc(doc, today = "") {
     }
     if (l.length) { order[z] = l; nZ += 1; }
   }
-  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles, order };
+  // store fine-tuning (floorplan boxes, aisle names/icons, added/hidden aisles,
+  // walk order) — see src/lib/storeLayout.js
+  const layout = sanitizeLayout(d.layout);
+  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles, order, layout };
 }
 
 function cleanLine(l) {
