@@ -2,6 +2,7 @@
  * shopping.js — the week's groceries, merged the way a person would merge them.
  *
  *   buildWeekList(week, byId, extras) → lines in BASE units, one per ingredient
+ *   buildDaysList(entries, byId, extras) → the same over any run of days (shop window)
  *   lineKey(name, unit)               → the identity a line keeps (= pantry key)
  *   displayName(raw)                  → "(s) Ui" → "Ui"
  *   shareText(stops, title)           → the list as plain text for a message
@@ -41,13 +42,22 @@ const round2 = (n) => Math.round(n * 100) / 100;
  * qty null = nothing measurable asked ("naar smaak") — still a line to fetch.
  */
 export function buildWeekList(week, byId, extras = []) {
-  const acc = new Map();
   const cooks = cookServings(week);
-  (week || []).forEach((slot, day) => {
-    if (!slot || !cooks[day]) return;
+  return buildDaysList((week || []).map((slot, day) => ({ slot, cook: cooks[day], day })), byId, extras);
+}
+
+/**
+ * The same merge over any run of days — the Saturday shop window spans two plan
+ * weeks (plan.js spanEntries). entries: [{ slot, cook, day }] with `cook` = the
+ * servings that day cooks and `day` = what lands in the line's days[].
+ */
+export function buildDaysList(entries, byId, extras = []) {
+  const acc = new Map();
+  (entries || []).forEach(({ slot, cook, day } = {}) => {
+    if (!slot || !cook) return;
     const r = byId(slot.id);
     if (!r) return;
-    const scale = cooks[day] / (Number(r.servings) || cooks[day] || 1);
+    const scale = cook / (Number(r.servings) || cook || 1);
     for (const ing of r.ingredients || []) {
       const name = String(ing?.name ?? "").trim();
       if (!name) continue;

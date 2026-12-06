@@ -31,6 +31,10 @@ const MAX_AISLE_PINS = 600;
 const MAX_ORDER_ZONES = 40;
 const MAX_ORDER_PER_ZONE = 200;
 const WEEK_KEY = /^\d{4}-\d{2}-\d{2}$/;
+// Shop ticks / "need it anyway" are keyed per SHOPPING LIST, not only per plan
+// week: a Monday key (one week), a Saturday key (the Sat→Fri shop window), or
+// "<monday>~both" (this + next week merged). See shopListKey().
+const LIST_KEY = /^\d{4}-\d{2}-\d{2}(?:~[a-z]{1,8})?$/;
 
 const clampServings = (v, fallback) => {
   const n = Math.round(Number(v));
@@ -81,15 +85,16 @@ export function sanitizePlanDoc(doc, today = "") {
   const servingsDefault = clampServings(d.servingsDefault, DEFAULT_SERVINGS);
   const cutoff = today ? mondayKeyCutoff(today) : "";
   const keep = (k) => WEEK_KEY.test(k) && (!cutoff || k >= cutoff);
+  const keepList = (k) => LIST_KEY.test(k) && (!cutoff || k >= cutoff);
   const weeks = {}, checked = {}, forced = {};
   for (const [k, w] of Object.entries(d.weeks && typeof d.weeks === "object" ? d.weeks : {})) {
     if (keep(k)) weeks[k] = sanitizeWeek(w, servingsDefault);
   }
   for (const [k, v] of Object.entries(d.checked && typeof d.checked === "object" ? d.checked : {})) {
-    if (keep(k)) { const l = strList(v); if (l.length) checked[k] = l; }
+    if (keepList(k)) { const l = strList(v); if (l.length) checked[k] = l; }
   }
   for (const [k, v] of Object.entries(d.forced && typeof d.forced === "object" ? d.forced : {})) {
-    if (keep(k)) { const l = strList(v); if (l.length) forced[k] = l; }
+    if (keepList(k)) { const l = strList(v); if (l.length) forced[k] = l; }
   }
   // cooked flags: "<weekKey>:<day>:<recipeId>" → { historyId, taken } — undo finds
   // the history entry it wrote and puts back exactly what came off the shelf
@@ -288,4 +293,39 @@ export function surpriseWeek({ week, pool, favorites = new Set(), recentIds = ne
     w[i] = { id, servings };
   }
   return w;
+}
+
+// ─── Shop spans — which planned days one shopping list covers ───────────────
+// Shopping day is SATURDAY: the default list ("window") buys Saturday through
+// Friday — this week's SAT + SUN, then next week's MON..FRI — so it always sits
+// inside the two plannable weeks (on Sunday it is the window that started
+// yesterday; from Monday the next one). "this" / "next" are one whole Mon–Sun
+// week; "both" merges the two weeks into one list.
+export const SHOP_SPANS = ["window", "this", "next", "both"];
+const run = (week, from, to) => Array.from({ length: to - from + 1 }, (_, k) => ({ week, day: from + k }));
+export function shopSpanDays(span) {
+  switch (span) {
+    case "this": return run(0, 0, 6);
+    case "next": return run(1, 0, 6);
+    case "both": return [...run(0, 0, 6), ...run(1, 0, 6)];
+    default:     return [...run(0, 5, 6), ...run(1, 0, 4)];
+  }
+}
+/**
+ * The span's days as shopping entries { slot, cook, day }: `cook` is what that
+ * day COOKS inside its own Mon–Sun week (leftovers never cross weeks), `day` is
+ * the index into shopSpanDays(span) — the "needed on" chip reads it. A leftover
+ * day whose cook day falls before the window buys nothing: the previous shop
+ * bought it.
+ */
+export function spanEntries(weeks, span) {
+  const cooks = [cookServings(weeks?.[0]), cookServings(weeks?.[1])];
+  return shopSpanDays(span).map(({ week, day }, i) => ({ slot: weeks?.[week]?.[day] || null, cook: cooks[week][day], day: i }));
+}
+/** The key a span's ticks / "need it anyway" marks are stored under (LIST_KEY). */
+export function shopListKey(span, thisKey, nextKey, saturdayKey) {
+  if (span === "this") return thisKey;
+  if (span === "next") return nextKey;
+  if (span === "both") return `${thisKey}~both`;
+  return saturdayKey;
 }

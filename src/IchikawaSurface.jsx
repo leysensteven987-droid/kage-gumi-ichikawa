@@ -24,8 +24,9 @@ import { fmtAmount, toBase } from "./lib/units.js";
 import {
   DAYS, DEFAULT_SERVINGS, MAX_SERVINGS, emptyWeek, sanitizeWeek, sanitizePlanDoc, migrateLegacyPlans,
   cookServings, leftoverSource, feedsDays, setDay, clearDay, swapDays, firstEmptyDay, surpriseWeek,
+  SHOP_SPANS, shopSpanDays, spanEntries, shopListKey,
 } from "./lib/plan.js";
-import { buildWeekList, lineKey, displayName, shareText, parseBulkList } from "./lib/shopping.js";
+import { buildWeekList, buildDaysList, lineKey, displayName, shareText, parseBulkList } from "./lib/shopping.js";
 import { Icon, Mark, zoneIcon } from "./icons.jsx";
 import { iconMarkup } from "./iconGlyphs.js";
 import { Toast, CloseButton, useViewportPin } from "./ui.jsx";
@@ -392,6 +393,7 @@ const LS = {
   shopping: "kg-ich-shopping",  // offline mirror of the server's shopping.json
   regulars: "kg-ich-regulars",  // offline mirror of the server's regulars.json
   cooked:   "kg-ich-cooked",    // week slots already drawn down from the pantry
+  shopSpan: "kg-ich-shop-span", // which days the shop list covers (window / this / next / both)
 };
 function lsRead(key, fallback) {
   try {
@@ -883,24 +885,46 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const setServingsDefault = useCallback(n => {
     savePlan(d => ({ ...d, servingsDefault: Math.max(1, Math.min(MAX_SERVINGS, n)) }));
   }, [savePlan]);
-  // Shop ticks + "need it anyway" keys are per WEEK, so last week's ticks never
-  // pre-tick this week's identical line.
-  const aisleChecked = useMemo(() => new Set(planDoc.checked[viewWk.key] || []), [planDoc, viewWk.key]);
+  // ── Which days the SHOP list covers — its own choice, apart from the plan's
+  // week switch. Saturday is shopping day: the default "window" buys Sat→Fri
+  // (this week's SAT+SUN + next week's MON..FRI); the chips switch to one whole
+  // week or both weeks merged (src/lib/plan.js shopSpanDays).
+  const [shopSpan, setShopSpan] = useState(() => {
+    const v = lsRead(LS.shopSpan, "window");
+    return SHOP_SPANS.includes(v) ? v : "window";
+  });
+  useEffect(() => { lsWrite(LS.shopSpan, shopSpan); }, [shopSpan]);
+  const nextWeek = useMemo(() => sanitizeWeek(planDoc.weeks[nextWk.key], servingsDefault), [planDoc, nextWk.key, servingsDefault]);
+  // the span's calendar dates (the "needed on" chip) and the key its ticks live under
+  const spanDates = useMemo(() => shopSpanDays(shopSpan).map(({ week: w, day }) => (w ? nextWk : thisWk).days[day]), [shopSpan, thisWk, nextWk]);
+  const shopKeyNow = useMemo(() => {
+    const sat = thisWk.days[5];
+    const satKey = `${sat.getFullYear()}-${String(sat.getMonth() + 1).padStart(2, "0")}-${String(sat.getDate()).padStart(2, "0")}`;
+    return shopListKey(shopSpan, thisWk.key, nextWk.key, satKey);
+  }, [shopSpan, thisWk, nextWk]);
+  // how the list names itself (share title): "sat 5/12 – fri 11/12", "week 50", "weeks 49–50"
+  const spanLabel = shopSpan === "window"
+    ? `sat ${fmtDM(spanDates[0])} – fri ${fmtDM(spanDates[spanDates.length - 1])}`
+    : shopSpan === "both" ? `weeks ${thisWk.week}–${nextWk.week}`
+    : `week ${(shopSpan === "next" ? nextWk : thisWk).week}`;
+  // Shop ticks + "need it anyway" keys are per SHOPPING LIST (span), so last
+  // week's ticks never pre-tick this week's identical line.
+  const aisleChecked = useMemo(() => new Set(planDoc.checked[shopKeyNow] || []), [planDoc, shopKeyNow]);
   const setAisleChecked = useCallback(upd => {
     savePlan(d => {
-      const cur = new Set(d.checked[viewWk.key] || []);
+      const cur = new Set(d.checked[shopKeyNow] || []);
       const next = typeof upd === "function" ? upd(cur) : upd;
-      return { ...d, checked: { ...d.checked, [viewWk.key]: [...next] } };
+      return { ...d, checked: { ...d.checked, [shopKeyNow]: [...next] } };
     });
-  }, [savePlan, viewWk.key]);
-  const forcedKeys = useMemo(() => new Set(planDoc.forced[viewWk.key] || []), [planDoc, viewWk.key]);
+  }, [savePlan, shopKeyNow]);
+  const forcedKeys = useMemo(() => new Set(planDoc.forced[shopKeyNow] || []), [planDoc, shopKeyNow]);
   const toggleForced = useCallback(key => {
     savePlan(d => {
-      const cur = new Set(d.forced[viewWk.key] || []);
+      const cur = new Set(d.forced[shopKeyNow] || []);
       cur.has(key) ? cur.delete(key) : cur.add(key);
-      return { ...d, forced: { ...d.forced, [viewWk.key]: [...cur] } };
+      return { ...d, forced: { ...d.forced, [shopKeyNow]: [...cur] } };
     });
-  }, [savePlan, viewWk.key]);
+  }, [savePlan, shopKeyNow]);
   // Aisle pins — "this item lives in THAT aisle", set by dragging a line to
   // another aisle or adding it with an aisle's own +. Not per week: synced in the
   // plan doc and kept for every future list. A pin that matches where the
@@ -1532,7 +1556,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // days it feeds), merged per ingredient in canonical units (g/kg → g, ml/l →
   // ml, stuks → stuk), plus the hand-added extras on the same key. See
   // src/lib/shopping.js. Leftover days add nothing — they were cooked earlier.
-  const shoppingList = useMemo(() => buildWeekList(week, byId, shopping), [week, byId, shopping]);
+  // The list covers the shop span (default Sat→Fri across both plan weeks);
+  // the plan's stats card still counts the viewed week on its own.
+  const shoppingList = useMemo(() => buildDaysList(spanEntries([thisWeek, nextWeek], shopSpan), byId, shopping),
+    [thisWeek, nextWeek, shopSpan, byId, shopping]);
+  const weekGroceries = useMemo(() => buildWeekList(week, byId, shopping).length, [week, byId, shopping]);
 
   // ── The week list, minus the cupboard ─────────────────────────────────────
   // Everything downstream of here shops the SHORTFALL, not the recipe total:
@@ -1721,8 +1749,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     const isOn = it => aisleChecked.has(keyOf(it));
     const left = toBuy.filter(it => !isOn(it)).length;
     const title = leftover
-      ? `Still to get · week ${viewWk.week} (${left} item${left === 1 ? "" : "s"})`
-      : `Shopping · week ${viewWk.week} — Jumbo Gent`;
+      ? `Still to get · ${spanLabel} (${left} item${left === 1 ? "" : "s"})`
+      : `Shopping · ${spanLabel} — Jumbo Gent`;
     const text = shareText(route.stops, title, isOn);
     const copied = leftover ? "What's left is copied — paste it in WhatsApp." : "List copied — paste it anywhere.";
     try {
@@ -1734,7 +1762,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       try { await navigator.clipboard.writeText(text); flash(copied); }
       catch { flash("Couldn't share the list.", 3000, "error"); }
     }
-  }, [route, toBuy, viewWk.week, aisleChecked, flash]);
+  }, [route, toBuy, spanLabel, aisleChecked, flash]);
 
   // Week frame + cook mode's day. Cook mode ALWAYS reads this week; plan + shop
   // follow the viewed week. Auto day = today if something is planned, else the
@@ -1917,6 +1945,40 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
+  // The shop list's own switch: Sat→Fri (shopping day to shopping day, across
+  // both plan weeks) by default, or one whole week, or both weeks merged.
+  function renderShopSwitch() {
+    const wks = [thisWeek, nextWeek];
+    const opts = [
+      ["window", "Sat → Fri"], ["this", "This week"], ["next", "Next week"], ["both", "Both weeks"],
+    ];
+    return (
+      <div role="tablist" aria-label="Which days to shop for" style={{ display: "flex", gap: 4, background: "#fff",
+        borderRadius: R_PILL, padding: 4, margin: "0 0 12px", boxShadow: SHADOW_SOFT }}>
+        {opts.map(([id, label]) => {
+          const on = shopSpan === id;
+          const ds = shopSpanDays(id);
+          const n = ds.filter(({ week: w, day }) => wks[w][day]).length;
+          const first = (ds[0].week ? nextWk : thisWk).days[ds[0].day];
+          const last = (ds[ds.length - 1].week ? nextWk : thisWk).days[ds[ds.length - 1].day];
+          return (
+            <button key={id} role="tab" aria-selected={on} className="kg-ich-btn"
+              onClick={() => setShopSpan(id)}
+              title={`${fmtD(first)} – ${fmtD(last)}${n ? ` · ${n} dinners planned` : ""}`}
+              style={{ flex: 1, minWidth: 0, border: "none", borderRadius: R_PILL, minHeight: 44, padding: "5px 4px",
+                background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT,
+                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.2 }}>
+              <span style={{ fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap" }}>{label}</span>
+              <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.85, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                {fmtDM(first)}–{fmtDM(last)}{n ? ` · ${n}` : ""}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
   // Tap an empty day → the library opens with that day waiting.
   function pickFor(i) {
     setPickDay(i);
@@ -2089,7 +2151,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               ["COOKING EVENINGS", String(weekStats.cookDays)],
               ["TOTAL COOK TIME", fmtDur(weekStats.total)],
               ["HANDS-ON", fmtDur(weekStats.active)],
-              ["GROCERIES", `${shoppingList.length} items`],
+              ["GROCERIES", `${weekGroceries} items`],
             ].map(([l, v]) => (
               <div key={l} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "7px 0", borderBottom: `1px solid ${LINE}` }}>
                 <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT }}>{l}</span>
@@ -2522,7 +2584,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return (
       <div style={PANE}>
         <SecTag k="basket" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
-        {renderWeekSwitch()}
+        {renderShopSwitch()}
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
           <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
             <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany} />
@@ -2548,7 +2610,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               /* the list isn't empty — the kitchen already answers it */
               <>
                 <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-                  Nothing to buy. All {covered.length} ingredients for this week are already in your kitchen.
+                  Nothing to buy. All {covered.length} ingredients for this shop are already in your kitchen.
                 </span>
                 <button className="kg-ich-btn" onClick={() => setShowPantry(true)}
                   style={{ background: MATCHA_DP, border: "none", borderRadius: R_PILL, color: "#fff",
@@ -2686,7 +2748,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                             <span title="needed on" style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.06em", color: "#C58A16",
                               background: "#FFF5DE", borderRadius: 10, padding: "2px 7px", whiteSpace: "normal", textAlign: "center",
                               lineHeight: 1.5, flexShrink: 1, minWidth: 0, fontVariantNumeric: "tabular-nums" }}>
-                              {[...it.days].sort((x, y) => x - y).map(dd => (weekDays[dd] ? fmtDM(weekDays[dd]) : "")).filter(Boolean).join(" · ")}
+                              {[...it.days].sort((x, y) => x - y).map(dd => (spanDates[dd] ? fmtDM(spanDates[dd]) : "")).filter(Boolean).join(" · ")}
                             </span>
                           )}
                           {/* partly covered: buy the shortfall, the rest is already home */}
