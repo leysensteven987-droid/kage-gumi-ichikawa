@@ -491,7 +491,7 @@ function removeShoppingLine(list, name, unit) {
 //     on a clearly horizontal drag. `bg` matches the card behind so the line
 //     looks unchanged when closed. ─────────────────────────────────────────────
 const SWIPE_W = 84;
-function SwipeDelete({ onDelete, bg, ariaLabel, children }) {
+function SwipeDelete({ onDelete, bg, ariaLabel, radius = 12, shadow, children }) {
   const [open, setOpen] = useState(false);
   const start = useRef(null);
   const down = e => {
@@ -509,12 +509,12 @@ function SwipeDelete({ onDelete, bg, ariaLabel, children }) {
   };
   const up = e => { if (start.current && start.current.pid === e.pointerId) start.current = null; };
   return (
-    <div style={{ position: "relative", overflow: "hidden", borderRadius: 12 }}>
+    <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, boxShadow: shadow }}>
       <button type="button" className="kg-ich-btn" onClick={() => { setOpen(false); onDelete(); }}
         aria-label={ariaLabel}
         style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_W, margin: 0,
           border: "none", background: AZUKI, color: "#fff", fontSize: 13, fontWeight: 800,
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: 12 }}>
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: radius }}>
         <Icon name="close" size={16} stroke={2.6} />Delete
       </button>
       <div style={{ position: "relative", background: bg, transform: open ? `translateX(-${SWIPE_W}px)` : "none",
@@ -1219,7 +1219,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [cat, setCat]           = useState("all"); // main-ingredient filter
   const [starch, setStarch]     = useState("all"); // secondary-ingredient filter (rice/potatoes/…)
   const [search, setSearch]     = useState("");    // keyword search
-  const [searchFocus, setSearchFocus] = useState(false); // hide the bottom nav while typing
+  const [inputFocus, setInputFocus] = useState(false); // hide the bottom nav while a field is focused (keyboard open)
   const [removedIds, setRemovedIds] = useState(() => new Set()); // soft-removed (optimistic)
   const [removeNote, setRemoveNote] = useState(null); // gentle failure toast
   const [undoRemove, setUndoRemove] = useState(null); // {id,title} just removed from the library
@@ -1297,7 +1297,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   useEffect(() => { loadPhotoInbox(); }, [loadPhotoInbox]);
 
   // Each mode is its own page — start it at the top.
-  useEffect(() => { if (mainRef.current) mainRef.current.scrollTop = 0; setSearchFocus(false); }, [mode]);
+  useEffect(() => { if (mainRef.current) mainRef.current.scrollTop = 0; setInputFocus(false); }, [mode]);
+
+  // Any field (search, add-by-hand, pantry, put-away…) has the keyboard up — hide
+  // the thumb nav so the field and the on-screen keyboard keep their space.
+  useEffect(() => {
+    const isField = el => el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable);
+    const onIn = e => { if (isField(e.target)) setInputFocus(true); };
+    const onOut = e => { if (isField(e.target)) setInputFocus(false); };
+    document.addEventListener("focusin", onIn);
+    document.addEventListener("focusout", onOut);
+    return () => { document.removeEventListener("focusin", onIn); document.removeEventListener("focusout", onOut); };
+  }, []);
 
   // Prune day slots whose recipe no longer exists — but ONLY against the real
   // corpus. The 2-recipe offline fallback would false-positive and wipe a valid
@@ -2097,7 +2108,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
   // The shop list's own switch: one whole week, or both weeks merged.
   function renderShopSwitch() {
-    const wks = [thisWeek, nextWeek];
     const opts = [
       ["this", "This week"], ["next", "Next week"], ["both", "Both weeks"],
     ];
@@ -2106,21 +2116,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         borderRadius: R_PILL, padding: 4, margin: "0 0 12px", boxShadow: SHADOW_SOFT }}>
         {opts.map(([id, label]) => {
           const on = shopSpan === id;
-          const ds = shopSpanDays(id);
-          const n = ds.filter(({ week: w, day }) => wks[w][day]).length;
-          const first = (ds[0].week ? nextWk : thisWk).days[ds[0].day];
-          const last = (ds[ds.length - 1].week ? nextWk : thisWk).days[ds[ds.length - 1].day];
           return (
             <button key={id} role="tab" aria-selected={on} className="kg-ich-btn"
               onClick={() => setShopSpan(id)}
-              title={`${fmtD(first)} – ${fmtD(last)}${n ? ` · ${n} dinners planned` : ""}`}
-              style={{ flex: 1, minWidth: 0, border: "none", borderRadius: R_PILL, minHeight: 44, padding: "5px 4px",
+              style={{ flex: 1, minWidth: 0, border: "none", borderRadius: R_PILL, minHeight: 40, padding: "5px 4px",
                 background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT,
-                display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", lineHeight: 1.2 }}>
+                display: "flex", alignItems: "center", justifyContent: "center", lineHeight: 1.2 }}>
               <span style={{ fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap" }}>{label}</span>
-              <span style={{ fontSize: 10, fontWeight: 700, opacity: 0.85, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
-                {fmtDM(first)}–{fmtDM(last)}{n ? ` · ${n}` : ""}
-              </span>
             </button>
           );
         })}
@@ -2510,8 +2512,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 transform: "translateY(-50%)", fontSize: 15, pointerEvents: "none", color: INK_SOFT, display: "inline-flex" }}><Icon name="search" size={18} stroke={2.1} /></span>
               <input type="text" className="kg-ich-search-input" ref={searchRef} value={search}
                 onChange={e => setSearch(e.target.value)}
-                onFocus={() => setSearchFocus(true)}
-                onBlur={() => setSearchFocus(false)}
                 placeholder="Search by name, ingredient or tag…" />
               {search && (
                 <button className="kg-ich-btn" onClick={() => setSearch("")} aria-label="clear search"
@@ -2609,10 +2609,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               const target = pickDay != null ? DAY_ABBR[pickDay] : (firstEmptyDay(week, weekOffset === 0 ? todayIdx : 0) >= 0
                 ? DAY_ABBR[firstEmptyDay(week, weekOffset === 0 ? todayIdx : 0)] : "");
               return (
-                <article key={r.id} className="kg-ich-card"
+                <SwipeDelete key={r.id} radius={R_LG} bg={CARD}
+                  shadow={inPlan ? `0 0 0 3px ${ACCENT}, ${SHADOW_SOFT}` : SHADOW_SOFT}
+                  onDelete={() => handleRemove(r)}
+                  ariaLabel={`Remove "${r.title}" from the library`}>
+                <article className="kg-ich-card"
                   style={{ display: "flex", alignItems: "center", gap: 12, background: CARD, borderRadius: R_LG,
-                    padding: "10px 12px", minHeight: 92,
-                    boxShadow: inPlan ? `0 0 0 3px ${ACCENT}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
+                    padding: "10px 12px", minHeight: 92 }}>
                   {/* thumb — real photo falls back to the pastel emoji tile */}
                   <div onClick={() => openRecipe(r.id)} style={{ position: "relative", width: 72, height: 72, flexShrink: 0,
                     borderRadius: R_MD, overflow: "hidden", cursor: "pointer",
@@ -2641,7 +2644,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       )}
                     </div>
                   </div>
-                  {/* controls: ★, ＋ (to the chosen / next free day), and the library-remove ghost */}
+                  {/* controls: ★, ＋ (to the chosen / next free day) */}
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6, flexShrink: 0 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       <button className="kg-ich-btn" onClick={() => toggleFavorite(r)} aria-pressed={!!r.favorite}
@@ -2660,13 +2663,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                         {pickDay != null ? <><I n="plus" gap="0.2em" />{target}</> : <Icon name="plus" size={22} stroke={2.4} style={{ verticalAlign: "middle" }} />}
                       </button>
                     </div>
-                    <button className="kg-ich-btn" onClick={() => handleRemove(r)}
-                      title="Remove from the library" aria-label={`Remove "${r.title}" from the library`}
-                      style={{ width: 28, height: 28, borderRadius: "50%", border: "none",
-                        background: "#FFE9EC", color: AZUKI, fontSize: 13, fontWeight: 800, lineHeight: 1,
-                        opacity: 0.65, boxShadow: "0 2px 5px rgba(214,91,120,.2)" }}>×</button>
                   </div>
                 </article>
+                </SwipeDelete>
               );
             })}
           </div>
@@ -2791,31 +2790,31 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }
 
   /* ═══════════════════ 買 SHOP — the aisle job ═══════════════════ */
-  // The Checking / Full switch — Checking is the bare list for standing in the
-  // aisle; Full keeps the add form, trail, floorplan and put-away.
+  // The Checklist / Full list switch — Checklist is the bare list for standing in
+  // the aisle; Full list keeps the add form and put-away.
   function renderShopToggle() {
     const seg = on => ({
-      flex: 1, minHeight: 40, borderRadius: R_PILL, border: "none", padding: "7px 14px",
+      flex: 1, minHeight: 34, borderRadius: R_PILL, border: "none", padding: "5px 12px",
       background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT,
-      fontSize: 13, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7,
+      fontSize: 12.5, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
       transition: "background .15s ease",
     });
     return (
-      <div role="tablist" aria-label="Shopping view" style={{ display: "flex", gap: 6, background: "#fff",
-        borderRadius: R_PILL, padding: 4, margin: "0 0 14px", boxShadow: SHADOW_SOFT }}>
+      <div role="tablist" aria-label="Shopping view" style={{ display: "flex", gap: 4, background: "#fff",
+        borderRadius: R_PILL, padding: 3, margin: "0 0 12px", boxShadow: SHADOW_SOFT }}>
         <button role="tab" aria-selected={checking} className="kg-ich-btn" onClick={() => setChecking(true)} style={seg(checking)}>
-          <Icon name="check" size={16} stroke={2.4} />Checking
+          <Icon name="check" size={15} stroke={2.4} />Checklist
         </button>
         <button role="tab" aria-selected={!checking} className="kg-ich-btn" onClick={() => setChecking(false)} style={seg(!checking)}>
-          <Icon name="list" size={16} stroke={2} />Full
+          <Icon name="list" size={15} stroke={2} />Full list
         </button>
       </div>
     );
   }
 
   // Checking view — the list and nothing else. A finished aisle folds to its
-  // header (tap to reopen); the empty-zone strip, drag, per-aisle +, trail,
-  // add form, share and put-away all live in Full.
+  // header (tap to reopen); the empty-zone strip, drag, per-aisle +,
+  // add form, share and put-away all live in the full list.
   function renderCheckingList() {
     const total = toBuy.length;
     if (!loaded) return loadingCard;
@@ -2827,12 +2826,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
             {covered.length
               ? "Nothing to buy — the kitchen already answers this list."
-              : "The list is empty. Switch to Full to add something."}
+              : "The list is empty. Switch to the full list to add something."}
           </span>
           <button className="kg-ich-btn" onClick={() => setChecking(false)}
             style={{ background: ACCENT, border: "none", borderRadius: R_PILL, color: "#fff",
               fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
-            <I n="list" />Open the full view
+            <I n="list" />Open the full list
           </button>
         </div>
       );
@@ -2858,7 +2857,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                   <span style={{ flex: 1, minWidth: 0, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, color: MATCHA_DP }}>
                     <I n={zoneIcon(s.zone)} />{s.zone.label}
                   </span>
-                  <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
                   <Icon name="next" size={16} stroke={2.4} style={{ color: MATCHA_DP, transform: folded ? "rotate(90deg)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
                 </button>
               ) : (
@@ -2940,13 +2938,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
             <I n="repeat" />Regulars{regulars.length ? ` · ${regulars.length}` : ""}
           </button>
-          {total > 0 && (
-            <button className="kg-ich-btn" onClick={() => shareList(false)} aria-label="Share or copy the shopping list"
-              style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: RAMUNE_DP,
-                fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap" }}>
-              <I n="share" />Share list
-            </button>
-          )}
         </div>
         {!loaded ? loadingCard : total === 0 ? (
           <div style={{ background: CARD, borderRadius: R_LG, padding: "36px 20px", boxShadow: SHADOW_SOFT,
@@ -2986,49 +2977,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           </div>
         ) : (
           <>
-            {/* paw-print trail — the scout's route; a done aisle earns a stamp */}
-            <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 10px", boxShadow: SHADOW_SOFT }}>
-              <div className="kg-ich-trail" role="list" aria-label="Walking route through the store">
-                <span role="listitem" style={{ flexShrink: 0, fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", color: INK_SOFT,
-                  border: `2px dashed ${LINE}`, borderRadius: R_PILL, padding: "6px 11px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center" }}><I n="door" />ENTRANCE</span>
-                {route.stops.map((s, i) => {
-                  const done = s.items.every(it => aisleChecked.has(keyOf(it)));
-                  return (
-                    <span key={s.zone.id} role="listitem" style={{ display: "inline-flex", alignItems: "center", gap: 7, flexShrink: 0 }}>
-                      <Paw size={12} color={done ? ACCENT_DP : "#E4CDB6"} />
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11.5, fontWeight: 800,
-                        letterSpacing: "0.05em", whiteSpace: "nowrap", borderRadius: R_PILL, padding: "6px 11px",
-                        color: done ? "#fff" : INK, background: done ? MATCHA_DP : RICE,
-                        boxShadow: done ? "0 5px 12px rgba(95,174,119,.34)" : SHADOW_SOFT }}>
-                        <span style={{ color: done ? "rgba(255,255,255,.85)" : MATCHA_DP, fontVariantNumeric: "tabular-nums" }}>
-                          {String(i + 1).padStart(2, "0")}
-                        </span>
-                        <I n={zoneIcon(s.zone)} />{s.zone.label}
-                        {done && <Paw size={13} color="#fff" className="kg-ich-stamp" />}
-                      </span>
-                    </span>
-                  );
-                })}
-                <Paw size={12} color={allDone ? ACCENT_DP : "#E4CDB6"} style={{ flexShrink: 0 }} />
-                <span role="listitem" style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6,
-                  fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", whiteSpace: "nowrap",
-                  color: allDone ? "#fff" : INK_SOFT, background: allDone ? ACCENT : "transparent",
-                  border: allDone ? "2px solid transparent" : `2px dashed ${LINE}`,
-                  borderRadius: R_PILL, padding: "6px 11px" }}>
-                  <I n="cart" />CHECKOUT{allDone ? <Icon name="party" size="1.15em" stroke={2} style={{ marginLeft: "0.35em" }} /> : null}
-                </span>
-              </div>
-              <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 4px 4px", lineHeight: 1.55 }}>
-                Sorted by walking direction: fresh first, frozen last. One lap, no backtracking.
-              </p>
-              <button className="kg-ich-btn" onClick={() => setShowRoute(true)}
-                style={{ width: "100%", marginTop: 6, background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`,
-                  color: "#fff", border: "none", borderRadius: R_PILL, fontSize: 14.5, fontWeight: 800,
-                  minHeight: 48, padding: "12px 20px", boxShadow: "0 8px 18px rgba(78,158,104,.34)" }}>
-                <I n="map" />View floorplan · Jumbo Gent
-              </button>
-            </section>
-
             {/* walk-ordered checklist — one card per aisle, the same build as the
                 floorplan sheet (numbered stop, icon, count). Each aisle has its own +
                 to add straight into it; the grip on a line drags it up/down inside the aisle or to another one
@@ -3048,18 +2996,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                         fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center",
                         boxShadow: "0 2px 6px rgba(116,190,137,.5)" }}>{i + 1}</span>
                       <span style={{ color: done ? MATCHA_DP : INK, minWidth: 0 }}><I n={zoneIcon(s.zone)} />{s.zone.label}</span>
-                      <span style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        {done
-                          ? <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
-                          : null}
-                        <button className="kg-ich-btn" onClick={() => setAisleAdd(aisleAdd === zid ? null : zid)}
-                          aria-label={`Add an item to ${s.zone.label}`} aria-expanded={aisleAdd === zid}
-                          style={{ width: 34, height: 34, minHeight: 34, padding: 0, borderRadius: "50%", flexShrink: 0,
-                            background: aisleAdd === zid ? MATCHA_DP : "#fff", color: aisleAdd === zid ? "#fff" : MATCHA_DP,
-                            border: `2px solid ${aisleAdd === zid ? MATCHA_DP : LINE}`, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
-                          <Icon name={aisleAdd === zid ? "close" : "plus"} size={16} stroke={2.4} />
-                        </button>
-                      </span>
+                      <button className="kg-ich-btn" onClick={() => setAisleAdd(aisleAdd === zid ? null : zid)}
+                        aria-label={`Add an item to ${s.zone.label}`} aria-expanded={aisleAdd === zid}
+                        style={{ marginLeft: "auto", width: 34, height: 34, minHeight: 34, padding: 0, borderRadius: "50%", flexShrink: 0,
+                          background: aisleAdd === zid ? MATCHA_DP : "#fff", color: aisleAdd === zid ? "#fff" : MATCHA_DP,
+                          border: `2px solid ${aisleAdd === zid ? MATCHA_DP : LINE}`, display: "inline-flex", alignItems: "center", justifyContent: "center" }}>
+                        <Icon name={aisleAdd === zid ? "close" : "plus"} size={16} stroke={2.4} />
+                      </button>
                     </div>
                     {aisleAdd === zid && <AisleAddRow zone={s.zone} onAdd={lines => addToAisle(lines, zid)} onCancel={() => setAisleAdd(null)} />}
                     {s.items.map((it, j) => {
@@ -3111,15 +3054,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                               {fmtAmount(it.qty, it.unit)}
                             </span>
                           ) : null}
-                          {it.manual && (
-                            <span role="button" tabIndex={0} aria-label={`remove ${it.name} from the list`}
-                              onClick={e => { e.preventDefault(); e.stopPropagation(); removeManualLine(it.name, it.rawUnit ?? it.unit); }}
-                              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); removeManualLine(it.name, it.rawUnit ?? it.unit); } }}
-                              style={{ flexShrink: 0, fontSize: 14, color: INK_SOFT, fontWeight: 800, padding: "2px 6px",
-                                cursor: "pointer", borderRadius: 8, display: "inline-flex" }}>
-                              <Icon name="close" size={16} stroke={2.4} />
-                            </span>
-                          )}
                         </label>
                         </SwipeDelete>
                       );
@@ -3169,6 +3103,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 Merged per ingredient (g and kg, ml and l add up), scaled to each day's servings, minus what your pantry already holds.
                 Ticks are kept and synced — tick on the phone, the laptop sees it too.
               </p>
+              <button className="kg-ich-btn" onClick={() => shareList(false)}
+                aria-label="Share or copy the shopping list"
+                style={{ width: "100%", marginTop: 8, background: "#fff", border: `2px solid ${RAMUNE}`, borderRadius: R_PILL,
+                  color: RAMUNE_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
+                <I n="share" />Share list
+              </button>
               {checkedCount > 0 && (
                 <>
                   <button className="kg-ich-btn"
@@ -3626,7 +3566,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
              every job at once, so there is nothing to switch). Futari's shape: drawn
              icon + label per job, and the one create action — which changes with the
              mode you are in — as a raised round button in the middle, always one thumb away. ── */}
-      {!wide && !searchFocus && (
+      {!wide && !inputFocus && (
       <nav aria-label="Ichikawa modes" style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "flex-end", gap: 2,
         padding: "6px 6px", paddingBottom: "max(6px, env(safe-area-inset-bottom))",
         background: CARD, borderTop: `1px solid ${LINE}`, boxShadow: "0 -6px 18px rgba(206,150,116,.14)" }}>
@@ -5265,10 +5205,10 @@ function ShopAddForm({ onAdd, onAddMany, open, onOpenChange }) {
 
   if (!open) {
     return (
-      <button className="kg-ich-btn" onClick={() => onOpenChange(true)}
+      <button className="kg-ich-btn" onClick={() => onOpenChange(true)} aria-expanded={false}
         style={{ width: "100%", background: "#fff", border: `2px dashed ${LINE}`, borderRadius: R_PILL,
           color: MATCHA_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
-        <I n="plus" />Add something the recipes don't cover
+        <I n="plus" />Add by hand
       </button>
     );
   }
