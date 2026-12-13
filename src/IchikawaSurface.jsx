@@ -1794,6 +1794,17 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Add straight into one aisle (the + on an aisle card): same parser as bulk
   // add, and every name is pinned to that aisle.
   const [aisleAdd, setAisleAdd] = useState(null); // zone id with its add row open
+  // The shop view has two moods: "Checking" (just the list to tick, done aisles
+  // fold away) and "Full" (add, trail, floorplan, put-away). Session-only.
+  const [checking, setChecking] = useState(false);
+  const [openAisles, setOpenAisles] = useState(() => new Set()); // checking view: done aisles the user re-opened
+  const toggleOpenAisle = useCallback(zid => {
+    setOpenAisles(prev => {
+      const next = new Set(prev);
+      if (next.has(zid)) next.delete(zid); else next.add(zid);
+      return next;
+    });
+  }, []);
   const addToAisle = useCallback((lines, zoneId) => {
     if (!lines.length) return;
     saveShopping(cur => lines.reduce((acc, l) => addShoppingLine(acc, l), cur));
@@ -2089,6 +2100,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     } else if (mode === "lib") {
       setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true);
     } else if (mode === "shop") {
+      if (checking) setChecking(false); // adding happens in the Full view
       setShopAddOpen(true);
     } else if (mode === "pantry") {
       pantryAddRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -2721,11 +2733,135 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }
 
   /* ═══════════════════ 買 SHOP — the aisle job ═══════════════════ */
+  // The Checking / Full switch — Checking is the bare list for standing in the
+  // aisle; Full keeps the add form, trail, floorplan and put-away.
+  function renderShopToggle() {
+    const seg = on => ({
+      flex: 1, minHeight: 40, borderRadius: R_PILL, border: "none", padding: "7px 14px",
+      background: on ? ACCENT : "transparent", color: on ? "#fff" : INK_SOFT,
+      fontSize: 13, fontWeight: 800, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 7,
+      transition: "background .15s ease",
+    });
+    return (
+      <div role="tablist" aria-label="Shopping view" style={{ display: "flex", gap: 6, background: "#fff",
+        borderRadius: R_PILL, padding: 4, margin: "0 0 14px", boxShadow: SHADOW_SOFT }}>
+        <button role="tab" aria-selected={checking} className="kg-ich-btn" onClick={() => setChecking(true)} style={seg(checking)}>
+          <Icon name="check" size={16} stroke={2.4} />Checking
+        </button>
+        <button role="tab" aria-selected={!checking} className="kg-ich-btn" onClick={() => setChecking(false)} style={seg(!checking)}>
+          <Icon name="list" size={16} stroke={2} />Full
+        </button>
+      </div>
+    );
+  }
+
+  // Checking view — the list and nothing else. A finished aisle folds to its
+  // header (tap to reopen); the empty-zone strip, drag, per-aisle +, trail,
+  // add form, share and put-away all live in Full.
+  function renderCheckingList() {
+    const total = toBuy.length;
+    if (!loaded) return loadingCard;
+    if (total === 0) {
+      return (
+        <div style={{ background: CARD, borderRadius: R_LG, padding: "36px 20px", boxShadow: SHADOW_SOFT,
+          display: "flex", flexDirection: "column", alignItems: "center", gap: 12, textAlign: "center", color: INK_SOFT }}>
+          <Mascot type="cat" size={72} />
+          <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
+            {covered.length
+              ? "Nothing to buy — the kitchen already answers this list."
+              : "The list is empty. Switch to Full to add something."}
+          </span>
+          <button className="kg-ich-btn" onClick={() => setChecking(false)}
+            style={{ background: ACCENT, border: "none", borderRadius: R_PILL, color: "#fff",
+              fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 22px", boxShadow: SHADOW_SOFT }}>
+            <I n="list" />Open the full view
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+        {route.stops.map((s, i) => {
+          const done = s.items.every(it => aisleChecked.has(keyOf(it)));
+          const zid = s.zone.id;
+          const folded = done && !openAisles.has(zid);
+          const numBadge = { flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%",
+            background: done ? MATCHA_DP : ACCENT, color: "#fff", fontSize: 13, fontWeight: 800,
+            display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 2px 6px rgba(116,190,137,.5)" };
+          return (
+            <div key={zid} data-ich-zone={zid} style={{ background: CARD, borderRadius: R_LG, overflow: "hidden",
+              boxShadow: done ? `0 0 0 2px ${MATCHA_DP}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
+              {done ? (
+                <button className="kg-ich-btn" onClick={() => toggleOpenAisle(zid)} aria-expanded={!folded}
+                  title={folded ? `Reopen ${s.zone.label}` : `Fold ${s.zone.label}`}
+                  style={{ width: "100%", display: "flex", alignItems: "center", gap: 9, minHeight: 52,
+                    border: "none", background: "#E8F6EC", color: INK, padding: "10px 14px", textAlign: "left" }}>
+                  <span style={numBadge}>{i + 1}</span>
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, color: MATCHA_DP }}>
+                    <I n={zoneIcon(s.zone)} />{s.zone.label}
+                  </span>
+                  <Paw size={15} color={ACCENT_DP} className="kg-ich-stamp" />
+                  <Icon name="next" size={16} stroke={2.4} style={{ color: MATCHA_DP, transform: folded ? "rotate(90deg)" : "rotate(-90deg)", transition: "transform .15s ease" }} />
+                </button>
+              ) : (
+                <div style={{ display: "flex", alignItems: "center", gap: 9, minHeight: 52, padding: "10px 14px" }}>
+                  <span style={numBadge}>{i + 1}</span>
+                  <span style={{ flex: 1, minWidth: 0, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, color: INK }}>
+                    <I n={zoneIcon(s.zone)} />{s.zone.label}
+                  </span>
+                  <span style={{ fontSize: 12, color: INK_SOFT, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{s.items.length}×</span>
+                </div>
+              )}
+              {!folded && (
+                <div style={{ padding: "0 8px 6px" }}>
+                  {s.items.map((it, j) => {
+                    const key = keyOf(it);
+                    const on = aisleChecked.has(key);
+                    return (
+                      <label key={`${key}_${j}`} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}>
+                        <input type="checkbox" checked={on} onChange={() => toggleAisle(key)} />
+                        <span className="kg-ich-gnm">{it.name}</span>
+                        {it.qty ? (
+                          <span style={{ fontSize: 13.5, fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                            {fmtAmount(it.qty, it.unit)}
+                          </span>
+                        ) : null}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "4px 4px 0" }}>
+          <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.18em", color: INK_SOFT }}>
+            {allDone ? "ROUND COMPLETE" : "WALKING ORDER · JUMBO GENT"}
+          </span>
+          <span style={{ fontSize: 14, fontWeight: 800, color: INK, fontVariantNumeric: "tabular-nums" }}>{checkedCount} / {total}</span>
+        </div>
+        {allDone && (
+          <div style={{ background: CARD, borderRadius: R_LG, padding: "22px 20px", boxShadow: SHADOW_SOFT,
+            display: "flex", alignItems: "center", gap: 14, animation: "ichPop .25s ease" }}>
+            <Mascot type="cat" size={58} />
+            <div>
+              <div style={{ fontFamily: F_DISPLAY, fontSize: 16, fontWeight: 800, color: MATCHA_DP }}><I n="party" />Round complete!</div>
+              <div style={{ fontSize: 13, color: INK_SOFT, lineHeight: 1.55 }}>Everything's in — the scout stamps your card and walks you to the checkout.</div>
+            </div>
+            <Paw size={26} color={ACCENT_DP} className="kg-ich-stamp" style={{ marginLeft: "auto", flexShrink: 0 }} />
+          </div>
+        )}
+      </div>
+    );
+  }
+
   function renderShop() {
     const total = toBuy.length;
     return (
       <div style={PANE}>
         <SecTag k="basket" label="Groceries" right={total ? `${checkedCount} / ${total} IN THE CART` : "JUMBO GENT"} />
+        {renderShopToggle()}
+        {checking ? renderCheckingList() : (<>
         {renderShopSwitch()}
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
           <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
@@ -3048,6 +3184,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </button>
           </section>
         )}
+        </>)}
       </div>
     );
   }
@@ -3252,8 +3389,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         @keyframes ichBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
         .kg-ich-rotate{display:none;}
         @media (orientation: landscape) and (max-height: 520px) and (pointer: coarse){
-          .kg-ich-rotate{display:flex;position:absolute;inset:0;z-index:500;flex-direction:column;align-items:center;justify-content:center;
-            text-align:center;background:${RICE};color:${INK};padding:24px;}
+          /* fixed (not absolute) so it anchors to the viewport and always covers the
+             whole screen — the absolute overlay could lag the root and leave a border/gap
+             at the edges when the phone turns. */
+          .kg-ich-rotate{display:flex;position:fixed;inset:0;z-index:500;flex-direction:column;align-items:center;justify-content:center;
+            text-align:center;background:${G_BG};color:${G_TEXT};padding:24px;margin:0;border:0;}
         }
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
