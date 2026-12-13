@@ -137,6 +137,11 @@ const RECENT_DAYS = 14;
 // .kg-ich-desk / .kg-ich--wide classes this sets, never off a second number.
 const WIDE_MQ = "(min-width: 1100px)";
 
+// Fresh zones — the lines you buy for a specific day (veg, meat, fish, chicken).
+// The Checking view shows the "needed on" dates only here; pantry lines don't
+// care which evening they are for.
+const FRESH_ZONES = new Set(["groente-fruit", "charcuterie", "beenhouwerij", "vis"]);
+
 // Cuisine → food-tile glyph + PASTEL gradient. Self-contained (no external
 // images) so the surface renders identically offline on the box. The KEYS match
 // the corpus' own `cuisine` values (recipe data, so Dutch) — they are lookup
@@ -2821,6 +2826,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       <label key={`${key}_${j}`} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}>
                         <input type="checkbox" checked={on} onChange={() => toggleAisle(key)} />
                         <span className="kg-ich-gnm">{it.name}</span>
+                        {FRESH_ZONES.has(s.zone.id) && it.days && it.days.length > 0 && (
+                          <span title="needed on" style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.06em", color: "#C58A16",
+                            background: "#FFF5DE", borderRadius: 10, padding: "2px 7px", whiteSpace: "normal", textAlign: "center",
+                            lineHeight: 1.5, flexShrink: 1, minWidth: 0, fontVariantNumeric: "tabular-nums" }}>
+                            {[...it.days].sort((x, y) => x - y).map(dd => (spanDates[dd] ? fmtDM(spanDates[dd]) : "")).filter(Boolean).join(" · ")}
+                          </span>
+                        )}
                         {it.qty ? (
                           <span style={{ fontSize: 13.5, fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                             {fmtAmount(it.qty, it.unit)}
