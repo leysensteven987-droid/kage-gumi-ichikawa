@@ -86,7 +86,7 @@ export function sanitizePlanDoc(doc, today = "") {
   const cutoff = today ? mondayKeyCutoff(today) : "";
   const keep = (k) => WEEK_KEY.test(k) && (!cutoff || k >= cutoff);
   const keepList = (k) => LIST_KEY.test(k) && (!cutoff || k >= cutoff);
-  const weeks = {}, checked = {}, forced = {};
+  const weeks = {}, checked = {}, forced = {}, hidden = {};
   for (const [k, w] of Object.entries(d.weeks && typeof d.weeks === "object" ? d.weeks : {})) {
     if (keep(k)) weeks[k] = sanitizeWeek(w, servingsDefault);
   }
@@ -95,6 +95,11 @@ export function sanitizePlanDoc(doc, today = "") {
   }
   for (const [k, v] of Object.entries(d.forced && typeof d.forced === "object" ? d.forced : {})) {
     if (keepList(k)) { const l = strList(v); if (l.length) forced[k] = l; }
+  }
+  // swipe-deleted grocery lines, per shopping list (same key space as `forced`):
+  // a line hidden here is left out of the list but the recipe/extra still stands.
+  for (const [k, v] of Object.entries(d.hidden && typeof d.hidden === "object" ? d.hidden : {})) {
+    if (keepList(k)) { const l = strList(v); if (l.length) hidden[k] = l; }
   }
   // cooked flags: "<weekKey>:<day>:<recipeId>" → { historyId, taken } — undo finds
   // the history entry it wrote and puts back exactly what came off the shelf
@@ -145,7 +150,7 @@ export function sanitizePlanDoc(doc, today = "") {
   // store fine-tuning (floorplan boxes, aisle names/icons, added/hidden aisles,
   // walk order) — see src/lib/storeLayout.js
   const layout = sanitizeLayout(d.layout);
-  return { v: 2, servingsDefault, weeks, checked, forced, cooked, aisles, order, layout };
+  return { v: 2, servingsDefault, weeks, checked, forced, hidden, cooked, aisles, order, layout };
 }
 
 function cleanLine(l) {
