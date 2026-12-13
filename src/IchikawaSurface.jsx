@@ -1178,7 +1178,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [addDup, setAddDup]   = useState(null);    // {id,title} the link collided with
   const [addNote, setAddNote] = useState(null);
   const [addTone, setAddTone] = useState("ok");
-  const [weekStartOpen, setWeekStartOpen] = useState(false); // the + button's sheet // ok | info | error — the toast's colour + icon    // success toast
+  const [weekStartOpen, setWeekStartOpen] = useState(false); // the plan band's "start a week" sheet // ok | info | error — the toast's colour + icon    // success toast
   // The center + is contextual: it opens the create action of the mode you are in.
   const [shopAddOpen, setShopAddOpen] = useState(false); // shop: is the hand-add form expanded?
   const pantryAddRef = useRef(null); // pantry: the ingredient field the + focuses
