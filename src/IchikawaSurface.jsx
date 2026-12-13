@@ -302,14 +302,6 @@ function withPins(d, names, zoneId, store) {
   return { ...d, aisles: next };
 }
 
-// "3 h 40" style duration for the week-stats panel.
-function fmtDur(min) {
-  const m = Math.round(Number(min) || 0);
-  if (m < 60) return `${m} min`;
-  const h = Math.floor(m / 60), r = m % 60;
-  return r ? `${h} h ${String(r).padStart(2, "0")}` : `${h} h`;
-}
-
 // Protein-category meta for the week-menu day cards + protein-balance meter.
 // Kawaii-mapped: meat=azuki, chicken=tamago, fish=ramune, veggie=matcha.
 const CAT_META = {
@@ -1213,7 +1205,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // with that day waiting; the next + lands there.
   const [pickDay, setPickDay]   = useState(null);
   const [favOnly, setFavOnly]   = useState(false); // ★ favourites filter
-  const [sortBy, setSortBy]     = useState("az");  // az | quick | stale | new
   const [showRoute, setShowRoute] = useState(false); // floorplan sheet open?
   const [showSetup, setShowSetup] = useState(false); // store setup (floorplan / aisles / walk order) open?
   const [cat, setCat]           = useState("all"); // main-ingredient filter
@@ -1362,17 +1353,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       }
       return true;
     });
-    const timeOf = r => Number(r.totalTime) || Number(r.prepTime) || 999;
-    const lastOf = r => lastCooked.get(r.id)?.date || "";
-    const cmp = {
-      az:    (a, b) => String(a.title).localeCompare(String(b.title), "nl"),
-      quick: (a, b) => timeOf(a) - timeOf(b) || String(a.title).localeCompare(String(b.title), "nl"),
-      // never-cooked first, then longest ago — "what haven't we had in a while?"
-      stale: (a, b) => lastOf(a).localeCompare(lastOf(b)) || String(a.title).localeCompare(String(b.title), "nl"),
-      new:   (a, b) => String(b.addedDate || "").localeCompare(String(a.addedDate || "")),
-    }[sortBy] || (() => 0);
+    const cmp = (a, b) => String(a.title).localeCompare(String(b.title), "nl");
     return list.sort(cmp);
-  }, [recipes, removedIds, favOnly, cat, catById, starch, starchById, search, sortBy, lastCooked]);
+  }, [recipes, removedIds, favOnly, cat, catById, starch, starchById, search]);
 
   // Days of the viewed week a recipe sits on (the library's "TUE·WED" pill).
   const daysOf = useCallback(id => week.map((s, i) => (s && s.id === id ? i : -1)).filter(i => i >= 0), [week]);
@@ -1852,6 +1835,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Add straight into one aisle (the + on an aisle card): same parser as bulk
   // add, and every name is pinned to that aisle.
   const [aisleAdd, setAisleAdd] = useState(null); // zone id with its add row open
+  // Leaving Shop folds its add rows away, so coming back never lands with a field focused (13DEC26).
+  useEffect(() => { if (mode !== "shop") { setShopAddOpen(false); setAisleAdd(null); } }, [mode]);
   // The shop view has two moods: "Checking" (just the list to tick, done aisles
   // fold away) and "Full" (add, trail, floorplan, put-away). Session-only.
   const [checking, setChecking] = useState(false);
@@ -1977,23 +1962,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       }
     } catch { /* the pantry + flag already moved; history is the nice-to-have */ }
   }
-
-  // Aggregate week stats for the PLAN summary (times + protein balance). Cook
-  // time counts cook days only — a leftover day is a reheat.
-  const weekStats = useMemo(() => {
-    let total = 0, active = 0, cookDays = 0;
-    const cats = { meat: 0, chicken: 0, fish: 0, veg: 0 };
-    week.forEach((s, i) => {
-      if (!s) return;
-      const r = byId(s.id);
-      if (!r) return;
-      cats[catById.get(s.id) || "veg"] += 1;
-      if (!weekCooks[i]) return;
-      const t = cookTiming(r);
-      total += t.total; active += t.active; cookDays += 1;
-    });
-    return { total, active, cats, cookDays };
-  }, [week, weekCooks, byId, catById]);
 
   // Jump to the library. On the phone the library is its OWN mode tab now, so
   // just switch to it; on the desk it's an always-visible column, so scroll it in.
@@ -2328,51 +2296,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
-  // week stats + protein balance
-  function renderWeekStats() {
-    if (plannedCount === 0) return null;
-    return (
-          <section style={{ background: RICE2, borderRadius: R_LG, padding: "16px 18px", boxShadow: SHADOW_SOFT }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.24em", textTransform: "uppercase", color: MATCHA_DP }}><I n="scale" />{weekOffset === 1 ? "Next week" : "This week"}</span>
-              <Mascot type="tamago" size={30} bob={false} style={{ marginLeft: "auto", marginTop: -4 }} />
-            </div>
-            {[
-              ["DINNERS", `${plannedCount} / ${DAYS}`],
-              ["COOKING EVENINGS", String(weekStats.cookDays)],
-              ["TOTAL COOK TIME", fmtDur(weekStats.total)],
-              ["HANDS-ON", fmtDur(weekStats.active)],
-              ["GROCERIES", `${weekGroceries} items`],
-            ].map(([l, v]) => (
-              <div key={l} style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", padding: "7px 0", borderBottom: `1px solid ${LINE}` }}>
-                <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT }}>{l}</span>
-                <span style={{ fontSize: 15, fontWeight: 800, color: INK, fontVariantNumeric: "tabular-nums" }}>{v}</span>
-              </div>
-            ))}
-            <div style={{ marginTop: 10 }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-                <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT }}>PROTEIN BALANCE</span>
-                <span style={{ fontSize: 11, fontWeight: 700, color: INK_SOFT }}>{plannedCount} {plannedCount === 1 ? "evening" : "evenings"}</span>
-              </div>
-              <div style={{ display: "flex", height: 9, borderRadius: R_PILL, overflow: "hidden", background: "#F3E6D6", marginTop: 8 }}>
-                {["meat", "chicken", "fish", "veg"].map(k => weekStats.cats[k] > 0 && (
-                  <span key={k} style={{ flex: weekStats.cats[k], background: CAT_META[k].bar }} />
-                ))}
-              </div>
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 9 }}>
-                {["meat", "chicken", "fish", "veg"].map(k => (
-                  <span key={k} style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.12em", color: CAT_META[k].fg, display: "inline-flex", alignItems: "center", gap: 5 }}>
-                    <span style={{ width: 8, height: 8, borderRadius: "50%", background: CAT_META[k].bar }} />
-                    {CAT_META[k].label} {weekStats.cats[k]}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </section>
-    );
-  }
-
-  // recently cooked — the history, newest first; tap to open the recipe
   function renderRecent() {
     const items = history.slice(0, 8);
     if (!items.length) return null;
@@ -2525,7 +2448,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <button className="kg-ich-btn" onClick={() => { setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true); }}
               aria-label="Add a recipe" title="Add a recipe — link or photo"
               style={{ flexShrink: 0, display: "inline-flex", alignItems: "center", gap: 6, minHeight: 48,
-                padding: "0 14px", background: "#fff", border: `2px dashed ${MATCHA}`, borderRadius: R_PILL,
+                padding: "0 14px", background: "#fff", border: `2px solid ${MATCHA}`, borderRadius: R_PILL,
                 color: MATCHA_DP, fontWeight: 800, fontSize: 13.5, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap" }}>
               <Icon name="plus" size={18} stroke={2.4} />Add
             </button>
@@ -2572,21 +2495,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
           {/* time chips removed — the "cooking time" filter is gone (12) */}
 
-          {/* sort */}
-          <div className="kg-ich-chiprow" role="group" aria-label="sort the recipes" style={{ marginBottom: 6 }}>
-            <span style={{ fontSize: 12, fontWeight: 800, color: G_MUTED, alignSelf: "center", flexShrink: 0, letterSpacing: "0.08em" }}>SORT</span>
-            {[["az", "A–Z"], ["quick", "Quickest"], ["stale", "Not had lately"], ["new", "Newest"]].map(([k, label]) => {
-              const on = sortBy === k;
-              return (
-                <button key={k} className="kg-ich-chip" onClick={() => setSortBy(k)} aria-pressed={on}
-                  style={{ background: on ? RAMUNE_DP : "#fff", border: "none", borderRadius: R_PILL,
-                    color: on ? "#fff" : INK_SOFT, fontSize: 12, fontWeight: 800, padding: "6px 11px",
-                    whiteSpace: "nowrap", flexShrink: 0, boxShadow: SHADOW_SOFT }}>
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+          {/* sort row removed (13DEC26) — the list is always A–Z */}
 
           {!loaded && loadingCard}
           {loaded && shown.length === 0 && (
@@ -2678,12 +2587,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   function renderHeadButtons() {
     return (
       <>
-        <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
+        {/* phone: Pantry is a tab, so no jar up here (13DEC26); the desk has no pantry tab and keeps it */}
+        {wide && <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
           style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
             color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap",
             display: "inline-flex", alignItems: "center", gap: 5 }}>
           <Icon name="jar" size={19} stroke={2} />{pantry.length ? pantry.length : ""}
-        </button>
+        </button>}
         {onExit && (
           <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
             style={{ width: 38, height: 38, borderRadius: "50%", background: "#fff", border: "none",
@@ -2738,7 +2648,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       : `${open} ${open === 1 ? "evening" : "evenings"} to plan`;
     return (
       <header className="kg-ich-band">
-        <span className="kg-ich-band-mark" aria-hidden="true"><Mark size={124} /></span>
+        <span className="kg-ich-band-mark" aria-hidden="true"><Mark size={84} /></span>
         {/* phone only: on the desk the slim header above already carries the wordmark + buttons */}
         {buttons && (
           <div className="mark">
@@ -2768,7 +2678,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {renderTonight()}
         {renderWeekRail()}
         {renderPorties()}
-        {renderWeekStats()}
         {renderRecent()}
       </div>
     );
@@ -3421,16 +3330,16 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         .kg-ich-stamp{animation:ichStamp .35s ease;}
         .kg-ich-card{transition:box-shadow .18s ease, transform .15s ease;}
         /* matcha band — Raiden's sky band in Ichikawa's colours: deepest behind the text, lightest behind the basket */
-        .kg-ich-band{position:relative;overflow:hidden;color:#fff;padding:22px 20px 24px;display:grid;gap:6px;justify-items:start;
+        .kg-ich-band{position:relative;overflow:hidden;color:#fff;padding:12px 18px 14px;display:grid;gap:3px;justify-items:start;
           background:linear-gradient(115deg,#3F8F5A 0%,#5FAE77 50%,#A9DDB4 100%);}
         .kg-ich-band > *{position:relative;z-index:1;}
         .kg-ich-band .kg-ich-band-mark{position:absolute;z-index:0;right:-4px;bottom:-6px;pointer-events:none;
           filter:drop-shadow(0 8px 14px rgba(30,80,45,.30));}
-        .kg-ich-band .mark{display:flex;align-items:center;gap:8px;width:100%;min-height:38px;font-family:${F_DISPLAY};font-weight:800;font-size:17px;letter-spacing:.4px;margin-bottom:2px;}
-        .kg-ich-band .big,.kg-ich-band .lbl{max-width:calc(100% - 118px);text-shadow:0 1px 2px rgba(30,80,45,.25);}
-        .kg-ich-band .lbl{opacity:.95;font-size:15px;font-weight:700;}
-        .kg-ich-band .big{font-family:${F_DISPLAY};font-size:clamp(30px,8.5vw,40px);font-weight:800;line-height:1.08;letter-spacing:-.3px;}
-        .kg-ich-band-btn{margin-top:8px;display:inline-flex;align-items:center;gap:7px;min-height:44px;padding:0 16px;border:0;border-radius:${R_PILL}px;
+        .kg-ich-band .mark{display:flex;align-items:center;gap:8px;width:100%;min-height:34px;font-family:${F_DISPLAY};font-weight:800;font-size:16px;letter-spacing:.4px;margin-bottom:0;}
+        .kg-ich-band .big,.kg-ich-band .lbl{max-width:calc(100% - 84px);text-shadow:0 1px 2px rgba(30,80,45,.25);}
+        .kg-ich-band .lbl{opacity:.95;font-size:13px;font-weight:700;}
+        .kg-ich-band .big{font-family:${F_DISPLAY};font-size:clamp(22px,6vw,27px);font-weight:800;line-height:1.08;letter-spacing:-.3px;}
+        .kg-ich-band-btn{margin-top:5px;display:inline-flex;align-items:center;gap:7px;min-height:40px;padding:0 15px;border:0;border-radius:${R_PILL}px;
           background:#fff;color:${ACCENT_DP};font-size:15px;font-weight:800;box-shadow:0 6px 14px rgba(30,80,45,.22);white-space:nowrap;}
         .kg-ich-band-btn:disabled{opacity:.6;cursor:default;}
         @media (min-width:600px){.kg-ich-band{border-radius:0 0 ${R_LG}px ${R_LG}px;}}
@@ -3519,7 +3428,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               {renderTonight()}
               {renderWeekRail()}
               {renderPorties()}
-              {renderWeekStats()}
             </div>
           </div>
           {/* 皿 library column — curate the library */}
@@ -3914,16 +3822,23 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
     <div onClick={onClose} className="kg-ich-overlay" style={{ position: "absolute", inset: 0, zIndex: 80, background: "rgba(75,59,66,.42)",
       display: "flex", alignItems: "flex-end", justifyContent: "center", animation: "ichFade .18s ease" }}>
       <div onClick={e => e.stopPropagation()} role="dialog" aria-label={r.title} className="kg-ich-sheet"
-        style={{ width: "100%", maxWidth: 560, maxHeight: "92%", background: CARD,
+        style={{ position: "relative", width: "100%", maxWidth: 560, maxHeight: "97%", background: CARD,
           borderRadius: `${R_LG}px ${R_LG}px 0 0`, overflow: "hidden", display: "flex", flexDirection: "column",
           animation: "ichSheet .22s ease", boxShadow: "0 -18px 60px rgba(150,110,80,.38)", fontFamily: F_ROUND, color: INK }}>
+        {/* close stays pinned to the sheet; everything else scrolls (the header is not sticky, 13DEC26) */}
+        <CloseButton onClick={onClose} style={{ boxShadow: SHADOW_SOFT, zIndex: 3 }} />
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column" }}>
         {/* sheet header — pastel food banner + drag handle */}
-        <div style={{ position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${cz.a}, ${cz.b})` }}>
+        <div style={{ flexShrink: 0, position: "relative", padding: "10px 20px 16px", background: `linear-gradient(150deg, ${cz.a}, ${cz.b})` }}>
           <div aria-hidden="true" className="kg-ich-grab" style={{ width: 44, height: 5, borderRadius: 3, background: "rgba(91,71,80,.28)", margin: "0 auto 10px" }} />
-          <CloseButton onClick={onClose} style={{ boxShadow: SHADOW_SOFT }} />
           <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <span style={{ width: 54, height: 54, flexShrink: 0, borderRadius: "50%", display: "grid", placeItems: "center", background: "rgba(255,255,255,.75)", color: INK, boxShadow: "0 4px 10px rgba(150,110,80,.18)" }}>
-              <Icon name={cz.icon} size={30} stroke={1.8} style={{ verticalAlign: "middle" }} />
+            {/* the dish photo, as on the library row — falls back to the cuisine icon */}
+            <span style={{ position: "relative", width: 64, height: 64, flexShrink: 0, borderRadius: R_MD, overflow: "hidden", display: "grid", placeItems: "center", background: "rgba(255,255,255,.75)", color: INK, boxShadow: "0 4px 10px rgba(150,110,80,.18)" }}>
+              <Icon name={cz.icon} size={32} stroke={1.8} style={{ verticalAlign: "middle" }} />
+              {r.image && (
+                <img src={r.image} alt="" onError={e => { e.currentTarget.style.display = "none"; }}
+                  style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover" }} />
+              )}
             </span>
             <div style={{ minWidth: 0, paddingRight: 84 }}>
               <h2 style={{ fontFamily: F_DISPLAY, fontSize: 19, fontWeight: 800, color: INK, lineHeight: 1.25, margin: 0 }}>{r.title}</h2>
@@ -3947,8 +3862,8 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
           </div>
         </div>
 
-        {/* sheet body */}
-        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "18px 20px 20px",
+        {/* sheet body — scrolls together with the header (one scroller above) */}
+        <div style={{ flexShrink: 0, padding: "18px 20px 20px",
           display: "flex", flexDirection: "column", gap: 16 }}>
 
           {!editing && (<>
@@ -4232,6 +4147,7 @@ function RecipeSheet({ recipe: r, ctx, week, weekDays, weekLabel, todayIdx, serv
             </div>
           )}
         </div>
+        </div>{/* /scroller */}
 
         {/* sheet footer — the day this dish is on (move / leftovers / remove),
             or, from the library, which day to put it on */}
@@ -5180,8 +5096,13 @@ function ShopAddForm({ onAdd, onAddMany, open, onOpenChange }) {
   const [txt, setTxt] = useState("");
   const itemRef = useRef(null);
   const parsed = useMemo(() => (bulk ? parseBulkList(txt) : []), [bulk, txt]);
-  // When the center + opens the form, put the caret in the item field.
-  useEffect(() => { if (open) itemRef.current?.focus(); }, [open]);
+  // When the form is OPENED (closed → open), put the caret in the item field — never on a plain mount,
+  // or switching to the Shop tab would pop the keyboard (13DEC26).
+  const wasOpen = useRef(open);
+  useEffect(() => {
+    if (open && !wasOpen.current) focusAboveKeyboard(itemRef.current);
+    wasOpen.current = open;
+  }, [open]);
   function reset() { setNm(""); setQ(""); setU(""); setTxt(""); onOpenChange(false); setBulk(false); }
   function submit(e) {
     e.preventDefault();
@@ -5256,11 +5177,30 @@ function ShopAddForm({ onAdd, onAddMany, open, onOpenChange }) {
   );
 }
 
+// Focus a field and keep it in sight once the phone keyboard is up. iOS only
+// resizes the visual viewport after the keyboard has animated in, so the field is
+// re-centred on that resize (and once more on a timer for browsers that don't fire it).
+function focusAboveKeyboard(el) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  const vv = window.visualViewport;
+  const center = () => el.isConnected && el.scrollIntoView({ block: "center", behavior: "smooth" });
+  center();
+  if (vv) {
+    const onResize = () => { vv.removeEventListener("resize", onResize); setTimeout(center, 30); };
+    vv.addEventListener("resize", onResize);
+    setTimeout(() => vv.removeEventListener("resize", onResize), 1200);
+  }
+  setTimeout(center, 450);
+}
+
 // Add straight into one aisle — the row the + on an aisle card opens. One field,
 // read by the same parser as bulk add ("500 g kip", or "kip, rijst" for two).
 // Whatever goes in here is pinned to this aisle, so it lands here next week too.
 function AisleAddRow({ zone, onAdd, onCancel }) {
   const [txt, setTxt] = useState("");
+  const inRef = useRef(null);
+  useEffect(() => { focusAboveKeyboard(inRef.current); }, []);
   const lines = useMemo(() => parseBulkList(txt), [txt]);
   function submit(e) {
     e.preventDefault();
@@ -5268,7 +5208,7 @@ function AisleAddRow({ zone, onAdd, onCancel }) {
   }
   return (
     <form onSubmit={submit} style={{ display: "flex", gap: 6, margin: "8px 0 4px" }}>
-      <input value={txt} onChange={e => setTxt(e.target.value)} autoFocus
+      <input ref={inRef} value={txt} onChange={e => setTxt(e.target.value)}
         onKeyDown={e => { if (e.key === "Escape") onCancel(); }}
         placeholder={`Add to ${zone.label} — e.g. 500 g kip`} aria-label={`Item for ${zone.label}`}
         style={{ flex: 1, minWidth: 0, minHeight: 42, borderRadius: R_SM, border: `2px solid ${LINE}`, background: "#fff",
