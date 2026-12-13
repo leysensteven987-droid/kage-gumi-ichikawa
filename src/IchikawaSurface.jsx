@@ -41,7 +41,7 @@ import { upsertRegular, removeRegular, preTicked } from "./lib/regulars.js";
 
      • 献 PLAN — couch job. Week bento rail (7 days, snap-scroll), servings +
                  protein-balance summary, and the recipe library as big tap rows
-                 (search / kind / time / tag filters kept).
+                 (search / protein / starch / time filters; per-day dice).
      • 買 SHOP — standing-in-the-aisle job. The walk-ordered checklist with
                  52px whole-row taps, and the SIGNATURE paw-print trail: the
                  cat scout's route ENTRANCE → aisles → CHECKOUT. A completed
@@ -213,6 +213,31 @@ function categoryOf(r) {
   return "veg";
 }
 
+// ─── Secondary-ingredient (starch) categories ───────────────────────────────
+// Same derivation as the protein above, but for the CARB base: rice, potatoes,
+// pasta, noodles, bread/wraps, couscous/grains. A dish can carry SEVERAL (a
+// burger with fries is bread + potatoes; a curry with rice is rice only), so
+// this returns an ARRAY and the filter matches membership, not equality.
+//
+// Same trap as bouillon for protein: "wokpasta"/"currypasta" is a seasoning
+// paste, not pasta — stripped before the scan so a noodle dish with a curry
+// paste still reads as noodles, not pasta.
+const PASTE_RE = /\b(wok|curry|tomaten|tomaat|chipotle|miso|pinda|gochujang|tahin|sambal|ansjovis|knoflook|gember|olijf|sesam|kerrie|kruiden|rode|groene|char siu)[-\s]*pasta\b/g;
+const STARCH_KW = [
+  ["rice",     /rijst(?!noedel|mie)|risotto|basmati|jasmijn|zilvervlies|paella|\bnasi\b|fried rice/],
+  ["potatoes", /aardappel|patat|patatjes|friet|frietjes|krieltjes|zoete aardappel|gnocchi|stamppot|puree/],
+  ["pasta",    /pasta|spaghetti|penne|fusilli|linguine|macaroni|pappardelle|lasagne|tagliatelle|ravioli|tortellini|tortelloni|mafaldine|rigatoni|cannelloni|orzo|gigli|farfalle|orecchiette|mac ?[&] ?cheese|mac and cheese/],
+  ["noodles",  /noedel|mihoen|bami|ramen|udon|soba|vermicelli|lo mein|rijstnoedel|glasnoedel|eiernoedel|\bmie\b/],
+  ["bread",    /brood|bun|bao|burgerbroodje|ciabatta|pita|naan|wrap|tortilla|taco|baguette|focaccia|platbrood|flatbread|croissant|burger|sandwich|toast|pizza|empanada|quiche|\bdeeg\b/],
+  ["grains",   /couscous|parelcouscous|bulgur|quinoa|\bgort\b|gerst|boekweit|havermout|haver|freekeh|griesmeel|polenta|tarwe|spelt/],
+];
+// Returns a subset of ['rice','potatoes','pasta','noodles','bread','grains'].
+function starchOf(r) {
+  const hay = ((r.title || "") + " " + (r.ingredients || []).map(i => i.name || "").join(" "))
+    .toLowerCase().replace(PASTE_RE, " ");
+  return STARCH_KW.filter(([, re]) => re.test(hay)).map(([k]) => k);
+}
+
 // Main-category filter chips. "all" = no filter.
 const CATEGORY_FILTERS = [
   { key: "all",     label: "All",     emoji: "" },
@@ -220,6 +245,18 @@ const CATEGORY_FILTERS = [
   { key: "chicken", label: "Chicken", icon: "chicken" },
   { key: "fish",    label: "Fish",    icon: "fish" },
   { key: "veg",     label: "Veggie",  icon: "leaf" },
+];
+
+// Secondary (starch) filter chips — text-only; the food-glyph row above is the
+// visual anchor for these.
+const STARCH_FILTERS = [
+  { key: "all",      label: "All" },
+  { key: "rice",     label: "Rice" },
+  { key: "potatoes", label: "Potatoes" },
+  { key: "pasta",    label: "Pasta" },
+  { key: "noodles",  label: "Noodles" },
+  { key: "bread",    label: "Bread" },
+  { key: "grains",   label: "Grains" },
 ];
 
 // ─── Theme-aware ground tokens ──────────────────────────────────────────────
@@ -1123,8 +1160,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [sortBy, setSortBy]     = useState("az");  // az | quick | stale | new
   const [showRoute, setShowRoute] = useState(false); // floorplan sheet open?
   const [showSetup, setShowSetup] = useState(false); // store setup (floorplan / aisles / walk order) open?
-  const [tag, setTag]           = useState("all"); // library filter (recipe tags)
   const [cat, setCat]           = useState("all"); // main-ingredient filter
+  const [starch, setStarch]     = useState("all"); // secondary-ingredient filter (rice/potatoes/…)
   const [search, setSearch]     = useState("");    // keyword search
   const [timeMax, setTimeMax]   = useState(null);  // time bucket (minutes, null = Alles)
   const [removedIds, setRemovedIds] = useState(() => new Set()); // soft-removed (optimistic)
@@ -1231,22 +1268,23 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return m;
   }, [recipes]);
 
-  // Tag filter chips — union of every recipe tag, plus ALL.
-  const tags = useMemo(() => {
-    const s = new Set();
-    recipes.forEach(r => (r.tags || []).forEach(t => s.add(t)));
-    return ["all", ...[...s].sort()];
+  // Precompute each recipe's starches once (id → ['rice','potatoes',…]).
+  const starchById = useMemo(() => {
+    const m = new Map();
+    recipes.forEach(r => m.set(r.id, starchOf(r)));
+    return m;
   }, [recipes]);
 
-  // Visible library list: not removed → ★ → category → tag → keyword → time
-  // (all AND), then sorted. Search ignores accents ("creme" finds "crème").
+  // Visible library list: not removed → ★ → protein → starch → keyword → time
+  // (all AND), then sorted. Search ignores accents ("creme" finds "crème") and
+  // covers tags, so a separate tag chip row is gone.
   const shown = useMemo(() => {
     const q = fold(search.trim());
     const list = recipes.filter(r => {
       if (removedIds.has(r.id)) return false;
       if (favOnly && !r.favorite) return false;
       if (cat !== "all" && catById.get(r.id) !== cat) return false;
-      if (tag !== "all" && !(r.tags || []).includes(tag)) return false;
+      if (starch !== "all" && !(starchById.get(r.id) || []).includes(starch)) return false;
       if (q) {
         const hay = fold([r.title, r.subtitle, r.cuisine, ...(r.tags || []), ...((r.ingredients || []).map(i => i.name))]
           .filter(Boolean).join(" "));
@@ -1268,7 +1306,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       new:   (a, b) => String(b.addedDate || "").localeCompare(String(a.addedDate || "")),
     }[sortBy] || (() => 0);
     return list.sort(cmp);
-  }, [recipes, removedIds, favOnly, cat, catById, tag, search, timeMax, sortBy, lastCooked]);
+  }, [recipes, removedIds, favOnly, cat, catById, starch, starchById, search, timeMax, sortBy, lastCooked]);
 
   // Days of the viewed week a recipe sits on (the library's "TUE·WED" pill).
   const daysOf = useCallback(id => week.map((s, i) => (s && s.id === id ? i : -1)).filter(i => i >= 0), [week]);
@@ -1327,6 +1365,53 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       servings: servingsDefault }));
     setCookDay(null); // let cook mode resolve to today again
   }, [recipes, removedIds, week, recentIds, catById, servingsDefault, updateWeek, flash]);
+
+  // ── Roll the dice for ONE day ──────────────────────────────────────────────
+  // Picks a single random dish into slot `i` (empty day fills it, a filled day
+  // re-rolls just that day). Respects the library's active filters — favourites,
+  // protein, starch, time — so "roll me a favourite rice dish for Friday" works.
+  // Favourites are weighted 3×, recently-cooked dishes are skipped (unless the
+  // filtered pool is too small), dishes already in the week are excluded, and
+  // proteins are spread the same way Surprise me does.
+  const rollDay = useCallback((i) => {
+    const candidates = recipes.filter(r => {
+      if (removedIds.has(r.id)) return false;
+      if (favOnly && !r.favorite) return false;
+      if (cat !== "all" && catById.get(r.id) !== cat) return false;
+      if (starch !== "all" && !(starchById.get(r.id) || []).includes(starch)) return false;
+      if (timeMax != null) {
+        const t = Number(r.totalTime);
+        if (r.totalTime == null || !Number.isFinite(t) || t > timeMax) return false;
+      }
+      return true;
+    });
+    const used = new Set(week.map(s => (s && s.id) || null).filter(Boolean));
+    used.delete(week[i]?.id); // a re-roll may land back on the same dish
+    const pool = candidates.filter(r => !used.has(r.id));
+    if (!pool.length) {
+      flash(favOnly ? "No favourites match the current filters." : "No recipes match the current filters.", 3000, "info");
+      return;
+    }
+    const fresh = pool.filter(r => !recentIds.has(r.id));
+    const pick = fresh.length ? fresh : pool;
+    const catCount = {};
+    week.forEach(s => { if (s) { const c = catById.get(s.id) || "veg"; catCount[c] = (catCount[c] || 0) + 1; } });
+    const prevCat = i > 0 && week[i - 1] ? (catById.get(week[i - 1].id) || "veg") : null;
+    const weights = pick.map(r => {
+      const c = catById.get(r.id) || "veg";
+      let wt = r.favorite ? 3 : 1;
+      if ((catCount[c] || 0) >= 2) wt *= 0.2;
+      if (prevCat && c === prevCat) wt *= 0.4;
+      return wt;
+    });
+    const sum = weights.reduce((a, b) => a + b, 0);
+    let rnd = Math.random() * sum, k = 0;
+    for (; k < pick.length; k++) { rnd -= weights[k]; if (rnd <= 0) break; }
+    const id = pick[Math.min(k, pick.length - 1)].id;
+    updateWeek(w => setDay(w, i, { id, servings: servingsDefault }));
+    const r = byId(id);
+    flash(`${r ? `"${r.title}"` : "Dish"} → ${DAY_ABBR[i]}`, 2200);
+  }, [recipes, removedIds, favOnly, cat, starch, timeMax, catById, starchById, week, recentIds, servingsDefault, updateWeek, byId, flash]);
 
   // Soft-remove a recipe card: optimistic drop, POST to persist (keep:false on its
   // corpus file), restore + a gentle note if the request fails.
@@ -2027,23 +2112,33 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               if (!r) {
                 const hint = pickDay === i ? "choosing…" : i === nextEmpty ? "pick a dish" : "free";
                 return (
-                  <button key={i} role="listitem" className="kg-ich-btn" onClick={() => pickFor(i)}
-                    aria-label={`${DAY_FULL[i]} — nothing planned, pick a dish`}
-                    style={{ minHeight: 150, borderRadius: R_MD,
-                      border: `2px dashed ${pickDay === i || i === nextEmpty ? ACCENT : G_LINE}`,
-                      background: pickDay === i ? "#EEF8F0" : "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
-                      color: i === nextEmpty || pickDay === i ? ACCENT_DP : G_MUTED, textAlign: "left", opacity: isPast ? 0.6 : 1 }}>
-                    <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
-                      <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? ACCENT_DP : undefined }}>
-                        {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
+                  <div key={i} role="listitem" style={{ position: "relative" }}>
+                    <button className="kg-ich-btn" onClick={() => pickFor(i)}
+                      aria-label={`${DAY_FULL[i]} — nothing planned, pick a dish`}
+                      style={{ width: "100%", minHeight: 150, borderRadius: R_MD,
+                        border: `2px dashed ${pickDay === i || i === nextEmpty ? ACCENT : G_LINE}`,
+                        background: pickDay === i ? "#EEF8F0" : "transparent", padding: "12px 12px", display: "flex", flexDirection: "column", gap: 8,
+                        color: i === nextEmpty || pickDay === i ? ACCENT_DP : G_MUTED, textAlign: "left", opacity: isPast ? 0.6 : 1 }}>
+                      <span style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%" }}>
+                        <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? ACCENT_DP : undefined }}>
+                          {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}
+                        </span>
+                        <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
                       </span>
-                      <span style={{ fontSize: 11, fontWeight: 800, fontVariantNumeric: "tabular-nums" }}>{dnum}</span>
-                    </span>
-                    <span style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, width: "100%" }}>
-                      <Icon name="plus" size={24} stroke={2.2} />
-                      <span style={{ fontSize: 12.5, fontWeight: 700 }}>{hint}</span>
-                    </span>
-                  </button>
+                      <span style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 2, width: "100%" }}>
+                        <Icon name="plus" size={24} stroke={2.2} />
+                        <span style={{ fontSize: 12.5, fontWeight: 700 }}>{hint}</span>
+                      </span>
+                    </button>
+                    <button className="kg-ich-btn" onClick={() => rollDay(i)}
+                      aria-label={`Roll a random dish for ${DAY_FULL[i]}`}
+                      title="Roll the dice — a random dish for this day"
+                      style={{ position: "absolute", top: 6, right: 6, width: 32, height: 32, borderRadius: "50%",
+                        border: "none", background: "#EEF8F0", color: ACCENT_DP, display: "grid", placeItems: "center",
+                        boxShadow: SHADOW_SOFT, cursor: "pointer" }}>
+                      <Icon name="dice" size={18} stroke={2} />
+                    </button>
+                  </div>
                 );
               }
               const c = catById.get(slot.id) || "veg";
@@ -2059,7 +2154,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     /* past days fade by colour, not opacity: see-through cards turn grey on the dark ground */
                     filter: isPast && !cooked ? "saturate(.45) contrast(.9)" : undefined,
                     boxShadow: weekOffset === 0 && i === hIdx ? `0 0 0 3px ${ACCENT}, ${SHADOW_SOFT}` : SHADOW_SOFT }}>
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 20, color: "#C7A98F" }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingRight: 60, color: "#C7A98F" }}>
                     <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: isToday ? ACCENT_DP : INK_SOFT }}>
                       {DAY_ABBR[i]}{isToday ? " · TODAY" : ""}{cooked ? <Icon name="check" size="1.2em" stroke={2.6} style={{ marginLeft: 4, color: MATCHA_DP }} /> : null}
                     </span>
@@ -2090,6 +2185,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       COOK {weekCooks[i]} · +{feeds.map(j => DAY_ABBR[j]).join("+")}
                     </span>
                   )}
+                  <button className="kg-ich-btn" aria-label={`Re-roll "${r.title}" for ${DAY_FULL[i]}`}
+                    onClick={e => { e.stopPropagation(); rollDay(i); }}
+                    title="Re-roll the dice — swap this day for another random dish"
+                    style={{ position: "absolute", top: 6, right: 34, width: 24, height: 24, borderRadius: "50%",
+                      border: "none", background: "#EEF8F0", color: ACCENT_DP, display: "grid", placeItems: "center",
+                      boxShadow: SHADOW_SOFT }}>
+                    <Icon name="dice" size={15} stroke={2} />
+                  </button>
                   <button className="kg-ich-btn" aria-label={`Remove "${r.title}" from ${DAY_FULL[i].toLowerCase()}`}
                     onClick={e => { e.stopPropagation(); removeAt(i); }}
                     style={{ position: "absolute", top: 6, right: 6, width: 24, height: 24, borderRadius: "50%",
@@ -2344,8 +2447,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             )}
           </div>
 
-          {/* kind (main-ingredient) chips, led by the ★ favourites toggle */}
-          <div className="kg-ich-chiprow" role="group" aria-label="filter by kind">
+          {/* protein (main-ingredient) chips, led by the ★ favourites toggle */}
+          <div className="kg-ich-chiprow" role="group" aria-label="filter by protein">
             <button className="kg-ich-chip" onClick={() => setFavOnly(v => !v)} aria-pressed={favOnly}
               style={{ background: favOnly ? TAMAGO : "#fff", border: "none", borderRadius: R_PILL,
                 color: favOnly ? INK : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
@@ -2361,6 +2464,23 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     whiteSpace: "nowrap", flexShrink: 0,
                     boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
                   {c.icon ? <><I n={c.icon} />{c.label}</> : c.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* starch (secondary-ingredient) chips */}
+          <div className="kg-ich-chiprow" role="group" aria-label="filter by starch">
+            <span style={{ fontSize: 11.5, fontWeight: 800, color: G_MUTED, alignSelf: "center", flexShrink: 0, letterSpacing: "0.12em" }}>STARCH</span>
+            {STARCH_FILTERS.map(c => {
+              const on = starch === c.key;
+              return (
+                <button key={c.key} className="kg-ich-chip" onClick={() => setStarch(c.key)} aria-pressed={on}
+                  style={{ background: on ? RAMUNE : "#fff", border: "none", borderRadius: R_PILL,
+                    color: on ? INK : INK_SOFT, fontSize: 13, fontWeight: 800, padding: "8px 14px",
+                    whiteSpace: "nowrap", flexShrink: 0,
+                    boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
+                  {c.label}
                 </button>
               );
             })}
@@ -2382,25 +2502,6 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
               );
             })}
           </div>
-
-          {/* tag chips */}
-          {tags.length > 1 && (
-            <div className="kg-ich-chiprow" role="group" aria-label="filter by tag" style={{ marginBottom: 10 }}>
-              {tags.map(t => {
-                const on = tag === t;
-                return (
-                  <button key={t} className="kg-ich-chip" onClick={() => setTag(t)} aria-pressed={on}
-                    style={{ background: on ? ACCENT : "#fff", border: "none", borderRadius: R_PILL,
-                      color: on ? "#fff" : INK_SOFT, fontSize: 13.5, fontWeight: 800, padding: "9px 15px",
-                      whiteSpace: "nowrap", flexShrink: 0,
-                      boxShadow: on ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
-                    {/* tag values are recipe data — only the "all" chip is chrome */}
-                    {t === "all" ? "All" : t}
-                  </button>
-                );
-              })}
-            </div>
-          )}
 
           {/* sort */}
           <div className="kg-ich-chiprow" role="group" aria-label="sort the recipes" style={{ marginBottom: 6 }}>
