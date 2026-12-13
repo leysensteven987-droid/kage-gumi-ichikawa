@@ -442,12 +442,14 @@ function lsRead(key, fallback) {
 }
 function lsWrite(key, v) { try { localStorage.setItem(key, JSON.stringify(v)); } catch {} }
 
-// The three modes — each maps to one real job (couch / aisle / stove).
+// The four modes — each maps to one real job (couch / aisle / stove / shelf).
+// Cook is no longer a tab: it is reached from the tonight shortcut, so the
+// bottom-right slot belongs to the pantry.
 const MODES = [
-  { id: "plan", icon: "plan",   label: "Plan" },
-  { id: "lib",  icon: "book",   label: "Recipes" },
-  { id: "shop", icon: "basket", label: "Shop" },
-  { id: "cook", icon: "pot",    label: "Cook" },
+  { id: "plan",   icon: "plan",   label: "Plan" },
+  { id: "lib",    icon: "book",   label: "Recipes" },
+  { id: "shop",   icon: "basket", label: "Shop" },
+  { id: "pantry", icon: "jar",    label: "Pantry" },
 ];
 
 // Grocery-line identity: normalized name + canonical unit (src/lib/shopping.js),
@@ -1177,6 +1179,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [addNote, setAddNote] = useState(null);
   const [addTone, setAddTone] = useState("ok");
   const [weekStartOpen, setWeekStartOpen] = useState(false); // the + button's sheet // ok | info | error — the toast's colour + icon    // success toast
+  // The center + is contextual: it opens the create action of the mode you are in.
+  const [shopAddOpen, setShopAddOpen] = useState(false); // shop: is the hand-add form expanded?
+  const pantryAddRef = useRef(null); // pantry: the ingredient field the + focuses
   // ── Photo inbox: photographed recipe pages waiting to be turned into recipes.
   // Pure storage — nothing here calls an AI; a Claude Code session reads the queue
   // later and writes real recipes from it.
@@ -2070,6 +2075,27 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     goPlanLibrary();
   }
 
+  // The center + answers to the mode you are in:
+  //   plan   → plan a recipe on the first free day (opens the library picking)
+  //   recipes→ add a recipe
+  //   shop   → add something to the list
+  //   pantry → add an item to the pantry
+  function handleFab() {
+    if (mode === "plan") {
+      const from = weekOffset === 0 ? thisWk.todayIdx : 0;
+      const d = firstEmptyDay(week, from);
+      if (d < 0) { flash("The week is full — clear a day first.", 3000, "info"); return; }
+      pickFor(d);
+    } else if (mode === "lib") {
+      setAddErr(null); setPhotoErr(null); setPhotoOk(null); setAddOpen(true);
+    } else if (mode === "shop") {
+      setShopAddOpen(true);
+    } else if (mode === "pantry") {
+      pantryAddRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setTimeout(() => pantryAddRef.current?.focus({ preventScroll: true }), 260);
+    }
+  }
+
   // week bento rail — 7 days; phone: snap-scroll strip, desk: vertical board.
   // Every day is its own slot now: empty days stay empty, removing one never
   // slides the rest of the week, and each dish carries its own servings.
@@ -2679,6 +2705,21 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     );
   }
 
+  /* ═══════════════════ 貯 PANTRY — the shelf job (own mode tab) ═══════════════════ */
+  function renderPantry() {
+    return (
+      <div style={PANE}>
+        <SecTag k="jar" label="Pantry" right={pantry.length ? `${pantry.length} ${pantry.length === 1 ? "LINE" : "LINES"}` : "EMPTY SHELVES"} />
+        <PantryView store={store} items={pantry} today={today} pins={aislePins}
+          onSet={(key, qty) => savePantry(cur => setStock(cur, key, qty, today))}
+          onRemove={key => savePantry(cur => removeStock(cur, key))}
+          onRemoveMany={keys => savePantry(cur => keys.reduce((acc, k) => removeStock(acc, k), cur))}
+          onAdd={line => savePantry(cur => addStock(cur, [line], today))}
+          inputRef={pantryAddRef} />
+      </div>
+    );
+  }
+
   /* ═══════════════════ 買 SHOP — the aisle job ═══════════════════ */
   function renderShop() {
     const total = toBuy.length;
@@ -2688,7 +2729,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {renderShopSwitch()}
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
           <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
-            <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany} />
+            <ShopAddForm onAdd={line => saveShopping(cur => addShoppingLine(cur, line))} onAddMany={addMany}
+              open={shopAddOpen} onOpenChange={setShopAddOpen} />
           </div>
           <button className="kg-ich-btn" onClick={openRegulars} aria-label="Add from your regulars"
             style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: ACCENT_DP,
@@ -3173,7 +3215,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     plan: plannedCount ? `${plannedCount}/${DAYS}` : "",
     lib: loaded ? String(recipes.length) : "",
     shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} left` : "all done") : (covered.length ? "covered" : ""),
-    cook: heroT ? `${heroT.total}′` : "",
+    pantry: pantry.length ? String(pantry.length) : "",
+  };
+  // What the center + does in each mode — it always answers the mode you are in.
+  const FAB_HINT = {
+    plan:   "Plan a recipe on a day",
+    lib:    "Add a recipe",
+    shop:   "Add something to the list",
+    pantry: "Add an item to the pantry",
   };
 
   return (
@@ -3359,7 +3408,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <div style={{ position: "sticky", top: 0, zIndex: 3, display: "flex", gap: 8,
               padding: "12px 16px 10px", background: G_BG, borderBottom: `1px solid ${G_LINE}` }}>
               {[{ id: "shop", icon: "basket", label: "Shop", key: "S", badge: navBadge.shop },
-                { id: "cook", icon: "pot", label: "Cook", key: "K", badge: navBadge.cook }].map(t => {
+                { id: "cook", icon: "pot", label: "Cook", key: "K", badge: heroT ? `${heroT.total}′` : "" }].map(t => {
                 const on = deskSide === t.id;
                 return (
                   <button key={t.id} className="kg-ich-btn" onClick={() => setDeskSide(t.id)} aria-pressed={on}
@@ -3382,14 +3431,15 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           {mode === "plan" ? <>{renderBand({ buttons: true })}{renderPlan()}</>
             : mode === "lib" ? <div style={PANE}>{renderLibrary()}</div>
             : mode === "shop" ? renderShop()
+            : mode === "pantry" ? renderPantry()
             : renderKook()}
         </div>
       )}
 
       {/* ── mode nav — thumb-reachable, persisted (phone only: the desk shows
              every job at once, so there is nothing to switch). Futari's shape: drawn
-             icon + label per job, and the one create action — start a week plan — as a
-             raised round button in the middle, always one thumb away. ── */}
+             icon + label per job, and the one create action — which changes with the
+             mode you are in — as a raised round button in the middle, always one thumb away. ── */}
       {!wide && (
       <nav aria-label="Ichikawa modes" style={{ flexShrink: 0, position: "relative", zIndex: 2, display: "flex", alignItems: "flex-end", gap: 2,
         padding: "6px 6px", paddingBottom: "max(6px, env(safe-area-inset-bottom))",
@@ -3397,8 +3447,9 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         {[...MODES.slice(0, 2), null, ...MODES.slice(2)].map(m => {
           if (!m) return (
             <div key="add" style={{ flex: "0 0 64px", display: "flex", justifyContent: "center" }}>
-              <button type="button" className="kg-ich-btn kg-ich-fab" aria-label="Start a week plan"
-                onClick={() => setWeekStartOpen(true)}
+              <button type="button" className="kg-ich-btn kg-ich-fab" aria-label={FAB_HINT[mode] || "Add"}
+                title={FAB_HINT[mode] || "Add"}
+                onClick={handleFab}
                 style={{ width: 56, height: 56, marginTop: -24, borderRadius: "50%", border: `4px solid ${CARD}`, padding: 0,
                   background: `linear-gradient(150deg, ${ACCENT}, ${ACCENT_DEEP})`, color: "#fff",
                   display: "grid", placeItems: "center", boxShadow: "0 8px 18px rgba(95,174,119,.42)" }}>
@@ -5001,15 +5052,17 @@ function StoreSetupSheet({ base, layout, onSave, onClose }) {
 // coffee, washing-up liquid). Collapsed to one pill button so the SHOP checklist
 // stays the point; opening it reveals the same name/amount/unit trio the pantry
 // uses. Amount left blank = "just grab some" (qty null).
-function ShopAddForm({ onAdd, onAddMany }) {
-  const [open, setOpen] = useState(false);
+function ShopAddForm({ onAdd, onAddMany, open, onOpenChange }) {
   const [bulk, setBulk] = useState(false); // "paste a list" mode
   const [nm, setNm] = useState("");
   const [q, setQ] = useState("");
   const [u, setU] = useState("");
   const [txt, setTxt] = useState("");
+  const itemRef = useRef(null);
   const parsed = useMemo(() => (bulk ? parseBulkList(txt) : []), [bulk, txt]);
-  function reset() { setNm(""); setQ(""); setU(""); setTxt(""); setOpen(false); setBulk(false); }
+  // When the center + opens the form, put the caret in the item field.
+  useEffect(() => { if (open) itemRef.current?.focus(); }, [open]);
+  function reset() { setNm(""); setQ(""); setU(""); setTxt(""); onOpenChange(false); setBulk(false); }
   function submit(e) {
     e.preventDefault();
     if (bulk) {
@@ -5032,7 +5085,7 @@ function ShopAddForm({ onAdd, onAddMany }) {
 
   if (!open) {
     return (
-      <button className="kg-ich-btn" onClick={() => setOpen(true)}
+      <button className="kg-ich-btn" onClick={() => onOpenChange(true)}
         style={{ width: "100%", background: "#fff", border: `2px dashed ${LINE}`, borderRadius: R_PILL,
           color: MATCHA_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 18px" }}>
         <I n="plus" />Add something the recipes don't cover
@@ -5059,7 +5112,7 @@ function ShopAddForm({ onAdd, onAddMany }) {
         </>
       ) : (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Item — coffee, toothpaste…"
+          <input ref={itemRef} value={nm} onChange={e => setNm(e.target.value)} placeholder="Item — coffee, toothpaste…"
             aria-label="Item" style={{ ...inputStyle, flex: "1 1 100%" }} />
           <input value={q} onChange={e => setQ(e.target.value)} inputMode="decimal" placeholder="Amount — blank = grab some"
             aria-label="Amount" style={{ ...inputStyle, flex: "2 1 140px" }} />
@@ -5182,13 +5235,10 @@ function PutAwaySheet({ items, onConfirm, onClose }) {
   );
 }
 
-function PantrySheet({ store, items, today, pins, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
-  useEffect(() => {
-    const onKey = e => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
+// The pantry's body — the shelf groups, the "throw out stale" action and the
+// add-by-hand form. Shared by the Pantry mode page (inline) and the PantrySheet
+// (overlay), so the shelf job looks and works the same in both.
+function PantryView({ store, items, today, pins, onSet, onRemove, onRemoveMany, onAdd, inputRef }) {
   const route = useMemo(() => buildRoute(items, store, pins), [items, store, pins]);
   const stale = useMemo(() => items.filter(it => ageOf(it, today, store, pins).stale), [items, today, store, pins]);
 
@@ -5219,6 +5269,110 @@ function PantrySheet({ store, items, today, pins, onSet, onRemove, onRemoveMany,
     background: "#fff", color: INK, fontSize: 17, fontWeight: 800, lineHeight: 1 };
 
   return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      {items.length === 0 && (
+        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12,
+          padding: "24px 8px", textAlign: "center", color: INK_SOFT }}>
+          <Mascot type="matcha" size={68} />
+          <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
+            Nothing on the shelves yet. Tick your groceries in Shop, then tap "Put away in the pantry" — from
+            then on the week list only asks for what you are actually missing.
+          </span>
+        </div>
+      )}
+
+      {route.stops.map((s, i) => (
+        <div key={s.zone.id} data-ich-pantry-zone={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 12px", background: "#FFFCF8" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, marginBottom: 4 }}>
+            <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: MATCHA_DP, color: "#fff",
+              fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
+            <I n={zoneIcon(s.zone)} />{s.zone.label}
+            <span style={{ marginLeft: "auto", fontSize: 12, color: INK_SOFT, fontWeight: 700 }}>{s.items.length}×</span>
+          </div>
+          {s.items.map((it, j) => {
+            const key = stockKey(it.name, it.unit);
+            const age = ageOf(it, today, store, pins);
+            const step = stepFor(it.unit);
+            return (
+              <div key={`${key}_${j}`} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 52,
+                padding: "6px 0", borderTop: j === 0 ? "none" : `1px solid ${LINE}` }}>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 14, fontWeight: 700, color: INK, lineHeight: 1.35, overflowWrap: "anywhere" }}>{it.name}</div>
+                  <span style={{ display: "inline-block", marginTop: 3, fontSize: 10, fontWeight: 800, letterSpacing: "0.1em",
+                    borderRadius: R_PILL, padding: "2px 7px",
+                    color: age.stale ? "#B4552F" : age.soon ? "#C58A16" : INK_SOFT,
+                    background: age.stale ? "#FFE7D9" : age.soon ? "#FFF5DE" : RICE2 }}>
+                    {age.stale ? <I n="hourglass" gap="0.25em" /> : null}{age.days === 0 ? "TODAY" : `${age.days}D`} · KEEPS {age.life}D
+                  </span>
+                </div>
+                {it.qty == null ? (
+                  <button className="kg-ich-btn" onClick={() => onSet(key, step)} title="give it a measured amount"
+                    style={{ ...stepBtn, width: "auto", padding: "0 12px", fontSize: 12, letterSpacing: "0.06em",
+                      color: MATCHA_DP, background: "#E8F6EC", borderColor: "#CDEBD6" }}><I n="jar" gap="0.25em" />in stock</button>
+                ) : (
+                  <>
+                    <button className="kg-ich-btn" style={stepBtn} aria-label={`less ${it.name}`}
+                      onClick={() => onSet(key, Math.max(0, (Number(it.qty) || 0) - step))}>−</button>
+                    <span style={{ minWidth: 60, textAlign: "center", fontSize: 13.5, fontWeight: 800, color: MATCHA_DP,
+                      fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                      {fmtQty(it.qty)} {it.unit}
+                    </span>
+                    <button className="kg-ich-btn" style={stepBtn} aria-label={`more ${it.name}`}
+                      onClick={() => onSet(key, (Number(it.qty) || 0) + step)}>+</button>
+                  </>
+                )}
+                <button className="kg-ich-btn" onClick={() => onRemove(key)} aria-label={`remove ${it.name}`}
+                  style={{ ...stepBtn, color: INK_SOFT, fontSize: 14, display: "grid", placeItems: "center" }}><Icon name="close" size={15} stroke={2.4} /></button>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+
+      {stale.length > 0 && (
+        <button className="kg-ich-btn" onClick={() => onRemoveMany(stale.map(it => stockKey(it.name, it.unit)))}
+          style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: "#B4552F",
+            fontSize: 13.5, fontWeight: 800, minHeight: 46, padding: "10px 18px" }}>
+          <I n="hourglass" />Throw out the {stale.length} past their shelf life
+        </button>
+      )}
+
+      {/* add by hand — for what was in the cupboard before Ichikawa ever saw it */}
+      <form onSubmit={submitAdd} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: 12, background: "#FFFCF8" }}>
+        <SecTag onCard k="plus" label="Add by hand" />
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <input ref={inputRef} value={nm} onChange={e => setNm(e.target.value)} placeholder="Ingredient"
+            aria-label="Ingredient" style={{ ...inputStyle, flex: "1 1 100%" }} />
+          <input value={q} onChange={e => setQ(e.target.value)} inputMode="decimal" placeholder="Amount — blank = have some"
+            aria-label="Amount" style={{ ...inputStyle, flex: "2 1 140px" }} />
+          <input value={u} onChange={e => setU(e.target.value)} placeholder="Unit"
+            aria-label="Unit" style={{ ...inputStyle, flex: "1 1 80px" }} />
+        </div>
+        <button type="submit" disabled={!nm.trim()} className="kg-ich-btn"
+          style={{ width: "100%", marginTop: 10, background: nm.trim() ? MATCHA_DP : "#DFD3C8", border: "none",
+            borderRadius: R_PILL, color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
+          <I n="plus" />Put it on the shelf
+        </button>
+        <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 2px 0", lineHeight: 1.55 }}>
+          Leave the amount blank for what you never measure — oil, salt, spices. Those cover a recipe line whatever
+          it asks for, and cooking never uses them up.
+        </p>
+      </form>
+    </div>
+  );
+}
+
+function PantrySheet({ store, items, today, pins, onSet, onRemove, onRemoveMany, onAdd, onClose }) {
+  useEffect(() => {
+    const onKey = e => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const route = useMemo(() => buildRoute(items, store, pins), [items, store, pins]);
+  const stale = useMemo(() => items.filter(it => ageOf(it, today, store, pins).stale), [items, today, store, pins]);
+
+  return (
     <div onClick={onClose} className="kg-ich-overlay" style={{ position: "absolute", inset: 0, zIndex: 86, background: "rgba(75,59,66,.42)",
       display: "flex", alignItems: "flex-end", justifyContent: "center", animation: "ichFade .18s ease" }}>
       <div onClick={e => e.stopPropagation()} role="dialog" aria-label="Your pantry" className="kg-ich-sheet"
@@ -5238,95 +5392,8 @@ function PantrySheet({ store, items, today, pins, onSet, onRemove, onRemoveMany,
 
         <div style={{ flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: 14,
           padding: "16px 16px 20px" }}>
-
-          {items.length === 0 && (
-            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12,
-              padding: "24px 8px", textAlign: "center", color: INK_SOFT }}>
-              <Mascot type="matcha" size={68} />
-              <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
-                Nothing on the shelves yet. Tick your groceries in Shop, then tap "Put away in the pantry" — from
-                then on the week list only asks for what you are actually missing.
-              </span>
-            </div>
-          )}
-
-          {route.stops.map((s, i) => (
-            <div key={s.zone.id} data-ich-pantry-zone={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: "10px 12px", background: "#FFFCF8" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15, marginBottom: 4 }}>
-                <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: MATCHA_DP, color: "#fff",
-                  fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>{i + 1}</span>
-                <I n={zoneIcon(s.zone)} />{s.zone.label}
-                <span style={{ marginLeft: "auto", fontSize: 12, color: INK_SOFT, fontWeight: 700 }}>{s.items.length}×</span>
-              </div>
-              {s.items.map((it, j) => {
-                const key = stockKey(it.name, it.unit);
-                const age = ageOf(it, today, store, pins);
-                const step = stepFor(it.unit);
-                return (
-                  <div key={`${key}_${j}`} style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 52,
-                    padding: "6px 0", borderTop: j === 0 ? "none" : `1px solid ${LINE}` }}>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontSize: 14, fontWeight: 700, color: INK, lineHeight: 1.35, overflowWrap: "anywhere" }}>{it.name}</div>
-                      <span style={{ display: "inline-block", marginTop: 3, fontSize: 10, fontWeight: 800, letterSpacing: "0.1em",
-                        borderRadius: R_PILL, padding: "2px 7px",
-                        color: age.stale ? "#B4552F" : age.soon ? "#C58A16" : INK_SOFT,
-                        background: age.stale ? "#FFE7D9" : age.soon ? "#FFF5DE" : RICE2 }}>
-                        {age.stale ? <I n="hourglass" gap="0.25em" /> : null}{age.days === 0 ? "TODAY" : `${age.days}D`} · KEEPS {age.life}D
-                      </span>
-                    </div>
-                    {it.qty == null ? (
-                      <button className="kg-ich-btn" onClick={() => onSet(key, step)} title="give it a measured amount"
-                        style={{ ...stepBtn, width: "auto", padding: "0 12px", fontSize: 12, letterSpacing: "0.06em",
-                          color: MATCHA_DP, background: "#E8F6EC", borderColor: "#CDEBD6" }}><I n="jar" gap="0.25em" />in stock</button>
-                    ) : (
-                      <>
-                        <button className="kg-ich-btn" style={stepBtn} aria-label={`less ${it.name}`}
-                          onClick={() => onSet(key, Math.max(0, (Number(it.qty) || 0) - step))}>−</button>
-                        <span style={{ minWidth: 60, textAlign: "center", fontSize: 13.5, fontWeight: 800, color: MATCHA_DP,
-                          fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
-                          {fmtQty(it.qty)} {it.unit}
-                        </span>
-                        <button className="kg-ich-btn" style={stepBtn} aria-label={`more ${it.name}`}
-                          onClick={() => onSet(key, (Number(it.qty) || 0) + step)}>+</button>
-                      </>
-                    )}
-                    <button className="kg-ich-btn" onClick={() => onRemove(key)} aria-label={`remove ${it.name}`}
-                      style={{ ...stepBtn, color: INK_SOFT, fontSize: 14, display: "grid", placeItems: "center" }}><Icon name="close" size={15} stroke={2.4} /></button>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-
-          {stale.length > 0 && (
-            <button className="kg-ich-btn" onClick={() => onRemoveMany(stale.map(it => stockKey(it.name, it.unit)))}
-              style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: "#B4552F",
-                fontSize: 13.5, fontWeight: 800, minHeight: 46, padding: "10px 18px" }}>
-              <I n="hourglass" />Throw out the {stale.length} past their shelf life
-            </button>
-          )}
-
-          {/* add by hand — for what was in the cupboard before Ichikawa ever saw it */}
-          <form onSubmit={submitAdd} style={{ border: `1px solid ${LINE}`, borderRadius: 14, padding: 12, background: "#FFFCF8" }}>
-            <SecTag onCard k="plus" label="Add by hand" />
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-              <input value={nm} onChange={e => setNm(e.target.value)} placeholder="Ingredient"
-                aria-label="Ingredient" style={{ ...inputStyle, flex: "1 1 100%" }} />
-              <input value={q} onChange={e => setQ(e.target.value)} inputMode="decimal" placeholder="Amount — blank = have some"
-                aria-label="Amount" style={{ ...inputStyle, flex: "2 1 140px" }} />
-              <input value={u} onChange={e => setU(e.target.value)} placeholder="Unit"
-                aria-label="Unit" style={{ ...inputStyle, flex: "1 1 80px" }} />
-            </div>
-            <button type="submit" disabled={!nm.trim()} className="kg-ich-btn"
-              style={{ width: "100%", marginTop: 10, background: nm.trim() ? MATCHA_DP : "#DFD3C8", border: "none",
-                borderRadius: R_PILL, color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
-              <I n="plus" />Put it on the shelf
-            </button>
-            <p style={{ fontSize: 12, color: INK_SOFT, margin: "8px 2px 0", lineHeight: 1.55 }}>
-              Leave the amount blank for what you never measure — oil, salt, spices. Those cover a recipe line whatever
-              it asks for, and cooking never uses them up.
-            </p>
-          </form>
+          <PantryView store={store} items={items} today={today} pins={pins}
+            onSet={onSet} onRemove={onRemove} onRemoveMany={onRemoveMany} onAdd={onAdd} />
         </div>
       </div>
     </div>
