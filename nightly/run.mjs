@@ -2,7 +2,8 @@
 /**
  * nightly/run.mjs - the night shift for this repo. One plan item per night.
  *
- * Fired by PM2 (cron_restart in this repo's own PM2 file, autorestart:false), or by hand.
+ * Fired by the Task Scheduler job \KG\kage-gumi-ichikawa-nightly (this repo's *.services.cjs, daily), or by hand.
+ * The app is a Windows service since 15DEC26 (config `service`), no longer a PM2 process.
  * The SAME file ships in toge, kage-gumi-ichikawa, kage-gumi-tetsu and kage-gumi-raiden;
  * everything app-specific lives in nightly/config.json next to it.
  *
@@ -202,9 +203,14 @@ function busyProcess() {
   }
   return null;
 }
-function pm2Status(name) {
-  const r = spawnSync('pm2 jlist', { shell: true, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  try { return JSON.parse(r.stdout).find((p) => p.name === name)?.pm2_env?.status || 'missing'; } catch { return 'unknown'; }
+// The app is a Windows service since 15DEC26 (this repo's *.services.cjs), no longer a PM2 process.
+// 'online' = running, otherwise the service state in lower case, 'missing', or 'unknown'.
+function serviceStatus(name) {
+  const r = spawnSync('sc.exe', ['query', name], { encoding: 'utf8', windowsHide: true });
+  if (r.status === 1060) return 'missing';
+  const m = /STATE\s*:\s*\d+\s+(\w+)/.exec(r.stdout || '');
+  if (!m) return 'unknown';
+  return m[1] === 'RUNNING' ? 'online' : m[1].toLowerCase();
 }
 
 // ---------- Claude ----------
@@ -360,7 +366,7 @@ async function main() {
   if (fs.existsSync(path.join(STATE, 'PAUSED'))) return log('.nightly/PAUSED present - exit');
   const state = readState();
   if (!NOW && !DRY) {
-    if (!inWindow()) return log(`outside window ${JSON.stringify(CFG.window)} - exit (PM2 fires once on start; that is this)`);
+    if (!inWindow()) return log(`outside window ${JSON.stringify(CFG.window)} - exit`);
     if (state.lastRun === DATE) return log(`already ran today (${DATE}) - exit`);
   }
   if (fs.existsSync(LOCK) && Date.now() - fs.statSync(LOCK).mtimeMs < 4 * 3600000) return log('another night run holds the lock - exit');
@@ -391,7 +397,7 @@ async function shift(state) {
   const prompt = buildPrompt(item);
   if (DRY) {
     fs.writeFileSync(path.join(LOGS, `${STAMP}-prompt.md`), prompt, 'utf8');
-    log(`DRY-RUN: prompt written to .nightly/logs/${STAMP}-prompt.md (${prompt.length} chars). Gates: ${JSON.stringify(CFG.gates)}. Deploy: ${JSON.stringify(CFG.deploy?.steps)}. pm2 ${CFG.pm2Process}: ${pm2Status(CFG.pm2Process)}`);
+    log(`DRY-RUN: prompt written to .nightly/logs/${STAMP}-prompt.md (${prompt.length} chars). Gates: ${JSON.stringify(CFG.gates)}. Deploy: ${JSON.stringify(CFG.deploy?.steps)}. service ${CFG.service}: ${serviceStatus(CFG.service)}`);
     return;
   }
 
@@ -462,10 +468,10 @@ async function shift(state) {
     return finish(state, false, item);
   }
 
-  const appState = CFG.pm2Process ? pm2Status(CFG.pm2Process) : 'online';
+  const appState = CFG.service ? serviceStatus(CFG.service) : 'online';
   if (appState !== 'online') {
     // The app is deliberately down (or missing): land the code, leave the box as Steven left it.
-    note(`PM2 process \`${CFG.pm2Process}\` is ${appState} - code landed on main, the live app was not started.`);
+    note(`Service \`${CFG.service}\` is ${appState} - code landed on main, the live app was not started.`);
     (hasOrigin() ? git(['push', 'origin', 'HEAD']) : { code: 0, out: '' });
     report.outcome = c.status === 'PARTIAL' ? 'PARTIAL' : 'LANDED';
     return finish(state, false, item, true);

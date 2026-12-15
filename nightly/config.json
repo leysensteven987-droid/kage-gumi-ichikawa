@@ -26,13 +26,13 @@
     "npm run build",
     "npm run test --if-present"
   ],
-  "pm2Process": "kage-gumi-ichikawa",
+  "service": "kage-gumi-ichikawa",
   "deploy": {
     "enabled": true,
     "install": "npm ci --no-audit --no-fund",
     "steps": [
       "npm run build",
-      "pm2 restart kage-gumi-ichikawa"
+      "powershell -NoProfile -NonInteractive -Command Restart-Service kage-gumi-ichikawa"
     ],
     "stepTimeoutSec": 900
   },

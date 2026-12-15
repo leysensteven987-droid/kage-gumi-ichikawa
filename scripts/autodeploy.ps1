@@ -4,11 +4,12 @@
 
     Meant to run from Task Scheduler on the kage-gumi box in place of a bare
     `git pull`. It fetches the deploy branch and, ONLY when new commits actually
-    arrived, rebuilds the UI (dist/) and reloads the PM2 app. When nothing
-    changed it is a cheap no-op, so a tight schedule (every ~10 min) is fine.
+    arrived, rebuilds the UI (dist/) and restarts the app's Windows service
+    (ichikawa.services.cjs, 15DEC26 - no longer PM2). When nothing changed it is
+    a cheap no-op, so a tight schedule (every ~10 min) is fine.
 
       Why a script and not just `git pull`: pulling refreshes the source, but the
-      server serves the PRE-BUILT dist/. Without `npm run build` + a PM2 reload,
+      server serves the PRE-BUILT dist/. Without `npm run build` + a restart,
       new features never reach the running app. This closes that gap.
 
     Register once (every 10 min), adjusting the path to the clone:
@@ -16,7 +17,7 @@
         /TR "powershell -NoProfile -ExecutionPolicy Bypass -File C:\dev\kage-gumi-ichikawa\scripts\autodeploy.ps1"
 
     Overrides via env: ICHIKAWA_DEPLOY_BRANCH (default main),
-                       ICHIKAWA_PM2_APP       (default kage-gumi-ichikawa).
+                       ICHIKAWA_SERVICE       (default kage-gumi-ichikawa).
 
     Safe by design: an overlapping run is skipped (exclusive lock file), and only
     tracked files are reset — the gitignored personal corpus under data/recipes/
@@ -28,7 +29,7 @@ $RepoDir = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $RepoDir
 
 $Branch = if ($env:ICHIKAWA_DEPLOY_BRANCH) { $env:ICHIKAWA_DEPLOY_BRANCH } else { "main" }
-$Pm2App = if ($env:ICHIKAWA_PM2_APP) { $env:ICHIKAWA_PM2_APP } else { "kage-gumi-ichikawa" }
+$Service = if ($env:ICHIKAWA_SERVICE) { $env:ICHIKAWA_SERVICE } else { "kage-gumi-ichikawa" }
 $LockPath = Join-Path $env:TEMP "ichikawa-autodeploy.lock"
 
 function Log($msg) {
@@ -81,11 +82,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "npm run build failed" }
 
     # Static assets are served straight from disk, so the rebuilt dist/ is live
-    # immediately; the reload additionally picks up any server/ changes. Fall
-    # back to a fresh start if the app is not registered with PM2 yet.
-    Log "reloading PM2 app '$Pm2App'"
-    pm2 reload $Pm2App --update-env
-    if ($LASTEXITCODE -ne 0) { pm2 start ecosystem.config.cjs }
+    # immediately; the restart additionally picks up any server/ changes. The
+    # account holds start/stop/query on the service (install-services.ps1), so
+    # this needs no admin, also when the job runs logged-off.
+    Log "restarting service '$Service'"
+    Restart-Service -Name $Service
 
     Log "deployed $($remote.Substring(0,9))"
 }
