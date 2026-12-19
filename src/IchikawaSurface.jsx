@@ -1163,16 +1163,33 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return next;
   }, []);
 
-  // Load everything server-owned on mount, and again whenever the app comes
-  // back to the foreground — that is how the laptop's Sunday planning shows up
-  // on the phone that was already open in a pocket.
+  // Load everything server-owned on mount, on return to the foreground, on a
+  // manual tap (the shop checklist's sync button) and — while the Shop tab is
+  // open — on a gentle interval, so two people ticking the same list stay in
+  // step. Pull-only: pullPlan's dirty-guard pushes instead of pulling when this
+  // device still holds an unconfirmed change, so a tick just made is never lost.
+  const [syncing, setSyncing] = useState(false);
+  const syncAll = useCallback(() => {
+    setSyncing(true);
+    return Promise.allSettled([pullPlan(), loadPantry(), loadShopping(), loadRegulars(), loadHistory()])
+      .finally(() => setSyncing(false));
+  }, [pullPlan, loadPantry, loadShopping, loadRegulars, loadHistory]);
   useEffect(() => {
-    const all = () => { pullPlan(); loadPantry(); loadShopping(); loadRegulars(); loadHistory(); };
-    all();
-    const onVis = () => { if (document.visibilityState === "visible") all(); };
+    syncAll();
+    const onVis = () => { if (document.visibilityState === "visible") syncAll(); };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [pullPlan, loadPantry, loadShopping, loadRegulars, loadHistory]);
+  }, [syncAll]);
+  // Auto-sync while the Shop tab is open — the partner's ticks arrive on their
+  // own. Visibility-guarded, and skipped outside shop mode so it never burns
+  // battery while you cook or read.
+  useEffect(() => {
+    if (mode !== "shop") return undefined;
+    const t = setInterval(() => {
+      if (document.visibilityState === "visible") syncAll();
+    }, 4000);
+    return () => clearInterval(t);
+  }, [mode, syncAll]);
 
   // ── Desktop desk — ONE JS breakpoint. Below it the phone shell renders
   // exactly as before; above it the same pieces rearrange into three columns.
@@ -2714,13 +2731,21 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       transition: "background .15s ease",
     });
     return (
-      <div role="tablist" aria-label="Shopping view" style={{ display: "flex", gap: 4, background: "#fff",
-        borderRadius: R_PILL, padding: 3, margin: "0 0 12px", boxShadow: SHADOW_SOFT }}>
-        <button role="tab" aria-selected={checking} className="kg-ich-btn" onClick={() => setChecking(true)} style={seg(checking)}>
-          <Icon name="check" size={15} stroke={2.4} />Checklist
-        </button>
-        <button role="tab" aria-selected={!checking} className="kg-ich-btn" onClick={() => setChecking(false)} style={seg(!checking)}>
-          <Icon name="list" size={15} stroke={2} />Full list
+      <div style={{ display: "flex", gap: 8, alignItems: "stretch", margin: "0 0 12px" }}>
+        <div role="tablist" aria-label="Shopping view" style={{ display: "flex", gap: 4, background: "#fff", flex: 1,
+          borderRadius: R_PILL, padding: 3, boxShadow: SHADOW_SOFT }}>
+          <button role="tab" aria-selected={checking} className="kg-ich-btn" onClick={() => setChecking(true)} style={seg(checking)}>
+            <Icon name="check" size={15} stroke={2.4} />Checklist
+          </button>
+          <button role="tab" aria-selected={!checking} className="kg-ich-btn" onClick={() => setChecking(false)} style={seg(!checking)}>
+            <Icon name="list" size={15} stroke={2} />Full list
+          </button>
+        </div>
+        <button type="button" className="kg-ich-btn" onClick={() => syncAll()} aria-label="Sync the checklist"
+          title="Pull the latest ticks from the other device"
+          style={{ flexShrink: 0, width: 40, minHeight: 40, padding: 0, borderRadius: R_PILL, border: "none",
+            background: "#fff", color: ACCENT_DP, boxShadow: SHADOW_SOFT, display: "grid", placeItems: "center" }}>
+          <Icon name="refresh" size={17} stroke={2.2} className={syncing ? "kg-ich-spin" : ""} />
         </button>
       </div>
     );
@@ -3321,6 +3346,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         }
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
+        @keyframes ichSpin{to{transform:rotate(360deg)}}
+        .kg-ich-spin{animation:ichSpin .9s linear infinite;}
         .kg-ichikawa *{box-sizing:border-box;}
         /* No dark mode, on purpose (Steven 02DEC26): a dark ground behind the cream cards looked
            wrong. The kawaii cream ground stays in every phone theme. */
@@ -3414,7 +3441,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           .kg-ich-chip:hover{transform:translateY(-1px);}
           .kg-ich-gitem:not(.kg-ich-gitem--on):hover .kg-ich-gnm{color:${ACCENT_DP};}
         }
-        @media(prefers-reduced-motion:reduce){.kg-ich-bob,.kg-ich-stamp{animation:none;}
+        @media(prefers-reduced-motion:reduce){.kg-ich-bob,.kg-ich-stamp,.kg-ich-spin{animation:none;}
           .kg-ich-card,.kg-ich-btn,.kg-ich-chip,.kg-ich-day{transition:none;}}
       `}</style>
 
