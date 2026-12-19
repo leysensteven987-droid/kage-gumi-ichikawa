@@ -110,6 +110,17 @@ test("plan: surprise fills only empty days, no repeats, skips recent", () => {
   assert.equal(full[2].id, full[1].id);
 });
 
+test("plan: next-week surprise starts blank — excludes the other week, no leftover day", () => {
+  const pool = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+  const out = surpriseWeek({ week: emptyWeek(), pool, exclude: new Set(["a", "b"]), noLeftover: true, rng: () => 0.5 });
+  const ids = out.map((s) => s && s.id).filter(Boolean);
+  assert.equal(ids.length, 7);
+  assert.equal(new Set(ids).size, 7);
+  assert.ok(!ids.includes("a"));
+  assert.ok(!ids.includes("b"));
+  assert.ok(out.every((s) => !s.leftover));
+});
+
 test("shopping: scales per day, merges units, unmeasured stays null", () => {
   let w = emptyWeek();
   w = setDay(w, 0, { id: "a", servings: 4 });             // ×2

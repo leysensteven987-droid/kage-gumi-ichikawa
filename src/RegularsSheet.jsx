@@ -1,9 +1,9 @@
 /**
  * RegularsSheet — the standing list of things bought most weeks (milk, coffee,
- * toothpaste). Opens from the shopping screen as a tick list: everything starts
- * ticked except what the kitchen already covers or the week already buys; the
- * ticked lines go onto this week's list in one tap. "Edit" tunes the list
- * itself — amounts, remove, add (one item or a pasted list).
+ * toothpaste). Opens from the shopping screen as a tick list: nothing starts
+ * ticked — you tick what you need this time, and the ticked lines go onto the
+ * week's list in one tap. "Edit" tunes the list itself — amounts, remove, add
+ * (one item or a pasted list).
  *
  * Kept out of IchikawaSurface.jsx on purpose (that file is ~5000 lines); the
  * palette below mirrors the constants at the top of it.
@@ -25,7 +25,7 @@ const I = ({ n }) => <Icon name={n} size="1.15em" stroke={2} style={{ marginRigh
 
 /**
  * items:     the regulars [{name, unit, qty|null}]
- * judge(line) → null (start ticked) | "IN THE KITCHEN" | "ON THE LIST" — why a line starts unticked
+ * judge(line) → null | "IN THE KITCHEN" | "ON THE LIST" — why a line is flagged when unticked
  * onAdd(lines)            put the ticked lines on this week's list
  * onUpsert(line) / onRemove(key)   edit the standing list
  */
@@ -37,7 +37,7 @@ export default function RegularsSheet({ items, judge = () => null, onAdd, onUpse
     for (const it of items || []) { const r = judge(it); if (r) w[regularKey(it)] = r; }
     return w;
   });
-  const [ticked, setTicked] = useState(() => new Set((items || []).map(regularKey).filter(k => !why[k])));
+  const [ticked, setTicked] = useState(() => new Set()); // nothing starts ticked — tick what you need
   const [editing, setEditing] = useState(() => !(items || []).length); // empty list opens straight in edit
   const [txt, setTxt] = useState("");
   const [amt, setAmt] = useState({}); // key → amount being typed in edit mode
@@ -59,11 +59,10 @@ export default function RegularsSheet({ items, judge = () => null, onAdd, onUpse
     e.preventDefault();
     if (!parsed.length) return;
     for (const l of parsed) onUpsert(l);
-    // a line added here starts ticked unless the kitchen or the week already has it
+    // a line added here starts unticked too (nothing is ever auto-ticked)
     const w = {};
     for (const l of parsed) { const r = judge(l); if (r) w[regularKey(l)] = r; }
     setWhy(prev => ({ ...prev, ...w }));
-    setTicked(prev => { const n = new Set(prev); for (const l of parsed) { const k = regularKey(l); w[k] ? n.delete(k) : n.add(k); } return n; });
     setTxt("");
   }
   function commitAmt(it) {

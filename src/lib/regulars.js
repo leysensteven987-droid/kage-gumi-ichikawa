@@ -8,7 +8,7 @@
  *   upsertRegular(list, line)      → list with the line added, or its amount replaced
  *   removeRegular(list, key)       → list without that line
  *   regularKey(it)                 → identity (= shopping/pantry line key)
- *   preTicked(regulars, ctx)       → Set of keys ticked when the picker opens
+ *   preTicked(regulars, ctx)       → Set of keys with no reason to skip (drives the "why" labels)
  *
  * Unlike the shopping extras, re-adding a regular REPLACES its amount: this is
  * a template you tune ("2 l milk, not 1"), not a pile that sums.
@@ -62,9 +62,11 @@ export function removeRegular(list, key) {
 }
 
 /**
- * Which regulars start ticked: all of them, except what the kitchen already
- * covers (pantry, same shortfall rule as the week list) and what is already on
- * this week's list to buy. `onList` is a Set of line keys in base units.
+ * The regulars with no reason to stay unticked — i.e. not already on this week's
+ * list to buy and not covered by the kitchen (same shortfall rule as the week
+ * list). The sheet now opens EMPTY (nothing is auto-ticked); `openRegulars`
+ * reads this only to decide whether a line gets an "ON THE LIST" / "IN THE
+ * KITCHEN" badge. `onList` is a Set of line keys in base units.
  */
 export function preTicked(regulars, { pantry = [], onList = new Set() } = {}) {
   const ticked = new Set();

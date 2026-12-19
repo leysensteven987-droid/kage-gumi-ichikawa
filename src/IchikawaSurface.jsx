@@ -1410,10 +1410,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     }
     if (week.every(Boolean)) { flash("Every day is planned — clear a day and I'll fill it.", 3000, "info"); return; }
     const favorites = new Set(pool.filter(r => r.favorite).map(r => r.id));
+    // Filling NEXT week starts blank: no repeats of this week, no leftover day.
+    const exclude = weekOffset === 1 ? new Set(thisWeek.filter(Boolean).map(s => s.id)) : new Set();
     updateWeek(w => surpriseWeek({ week: w, pool, favorites, recentIds, catOf: id => catById.get(id) || "veg",
-      servings: servingsDefault }));
+      servings: servingsDefault, exclude, noLeftover: weekOffset === 1 }));
     setCookDay(null); // let cook mode resolve to today again
-  }, [recipes, removedIds, week, recentIds, catById, servingsDefault, updateWeek, flash]);
+  }, [recipes, removedIds, week, recentIds, catById, servingsDefault, updateWeek, flash, weekOffset, thisWeek]);
 
   // ── Roll the dice for ONE day ──────────────────────────────────────────────
   // Picks a single random dish into slot `i` (empty day fills it, a filled day
@@ -1992,11 +1994,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     if (pool.length === 0) { flash("No recipes to pick from yet — add one in Recipes first.", 3500, "info"); return; }
     if (w.every(Boolean)) { flash("That week is already full.", 3000, "info"); return; }
     const favorites = new Set(pool.filter(r => r.favorite).map(r => r.id));
+    // Planning NEXT week starts blank: never repeat this week's dishes and no
+    // TUE→WED leftover day — seven fresh, distinct dinners.
+    const exclude = offset === 1 ? new Set(thisWeek.filter(Boolean).map(s => s.id)) : new Set();
     updateWeek(x => surpriseWeek({ week: x, pool, favorites, recentIds, catOf: id => catById.get(id) || "veg",
-      servings: servingsDefault }), wk.key);
+      servings: servingsDefault, exclude, noLeftover: offset === 1 }), wk.key);
     setCookDay(null);
     flash(`${offset === 1 ? "Next week" : "This week"} is planned — tap a day to change it`, 2600);
-  }, [nextWk, thisWk, planDoc, servingsDefault, recipes, removedIds, recentIds, catById, updateWeek, flash, goPlanLibrary]);
+  }, [nextWk, thisWk, thisWeek, planDoc, servingsDefault, recipes, removedIds, recentIds, catById, updateWeek, flash, goPlanLibrary]);
 
   const PANE = { maxWidth: 560, margin: "0 auto", padding: "18px 16px 30px",
     display: "flex", flexDirection: "column", gap: 18, animation: "ichFade .3s ease" };

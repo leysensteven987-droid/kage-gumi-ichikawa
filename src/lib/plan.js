@@ -252,15 +252,17 @@ export function firstEmptyDay(week, from = 0) {
 // never repeat a dish inside the week, and spread the proteins: a category that
 // already has two dinners, or that yesterday had, is heavily down-weighted.
 // When the whole week is empty, Tuesday cooks for Wednesday too (cook once,
-// eat twice) — six recipes over seven dinners, as before.
+// eat twice) — six recipes over seven dinners, as before. `exclude` names ids
+// never to pick (the other plan week's dishes); `noLeftover` drops the TUE→WED
+// leftover day so a fresh week fills with seven distinct meals.
 export function surpriseWeek({ week, pool, favorites = new Set(), recentIds = new Set(), catOf = () => "",
-  servings = DEFAULT_SERVINGS, rng = Math.random } = {}) {
+  servings = DEFAULT_SERVINGS, rng = Math.random, exclude = new Set(), noLeftover = false } = {}) {
   const w = sanitizeWeek(week, servings);
   const wasEmpty = w.every((s) => !s);
   const used = new Set(w.filter(Boolean).map((s) => s.id));
   const ids = (pool || []).map((r) => (typeof r === "string" ? r : r.id)).filter(safeId);
-  const fresh = ids.filter((id) => !used.has(id) && !recentIds.has(id));
-  const fallback = ids.filter((id) => !used.has(id));
+  const fresh = ids.filter((id) => !used.has(id) && !recentIds.has(id) && !exclude.has(id));
+  const fallback = ids.filter((id) => !used.has(id) && !exclude.has(id));
   const catCount = {};
   for (const s of w) if (s) catCount[catOf(s.id)] = (catCount[catOf(s.id)] || 0) + 1;
 
@@ -287,7 +289,7 @@ export function surpriseWeek({ week, pool, favorites = new Set(), recentIds = ne
 
   for (let i = 0; i < DAYS; i++) {
     if (w[i]) continue;
-    if (wasEmpty && i === 2 && w[1] && !w[1].leftover) {
+    if (wasEmpty && !noLeftover && i === 2 && w[1] && !w[1].leftover) {
       w[2] = { id: w[1].id, servings, leftover: true }; // WED eats TUE's dish
       continue;
     }
