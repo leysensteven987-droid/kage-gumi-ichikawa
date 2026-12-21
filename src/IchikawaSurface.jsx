@@ -4442,7 +4442,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
             <I n="camera" />Photo of a recipe
           </h3>
 
-          {/* pick/take — hidden input under the dashed pill (capture opens the camera) */}
+          {/* pick/take — hidden input under the dashed pill (no `capture`: the OS sheet offers library AND camera) */}
           <label className="kg-ich-btn"
             style={{ position: "relative", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%",
               minHeight: 48, background: "#fff", border: `2px dashed ${ACCENT}`, borderRadius: R_LG,
@@ -4453,7 +4453,7 @@ function AddRecipeSheet({ url, setUrl, busy, err, dup, onSubmit, onForce, onClos
             <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {file ? file.name : "Take or choose a photo"}
             </span>
-            <input ref={fileRef} type="file" accept="image/*" capture="environment" disabled={photoBusy}
+            <input ref={fileRef} type="file" accept="image/*" disabled={photoBusy}
               onChange={e => { setFile(e.target.files && e.target.files[0] ? e.target.files[0] : null); }}
               style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} />
           </label>
