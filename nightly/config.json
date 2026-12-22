@@ -58,6 +58,10 @@
     "data/recipes",
     "data/pantry.json",
     "data/shopping.json",
+    "data/plan.json",
+    "data/history.json",
+    "data/regulars.json",
+    "data/quicklist.json",
     "data/photo-inbox"
   ]
 }
