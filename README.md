@@ -60,7 +60,10 @@ android/                          the native Android client
 data/                             the corpus (gitignored) + committed seed
 ```
 
-Both talk to the API documented below; `android/` never reads `data/` directly. The
+Both talk to the API documented below; `android/` never reads `data/` directly. Inside the
+server, `server/store.mjs` is the only code that reads or writes `data/` (recipes, photo inbox,
+pantry, lists, plan, history), through `store.forUser(userId)` — today always the owner, whose
+store is `data/` itself. The
 box deploy only ever builds and serves the web app — `scripts/autodeploy.ps1` skips its
 rebuild entirely when a push touched only `android/`, so Android work never bounces the
 running web app.

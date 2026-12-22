@@ -12,7 +12,7 @@
 // missing seed degrades to an empty list.
 
 import express from "express";
-import { readdirSync, readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync, renameSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -22,6 +22,7 @@ import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
 import { scanShoppingList } from "../engine/scan-shopping-list.mjs";
 import { ocrShoppingList } from "../engine/ocr-shopping-list.mjs";
 import lock from "./lock.mjs";
+import { openStore } from "./store.mjs";
 import httpsOnly from "./https-only.mjs";
 import { isSafeId, sniffImage, rateLimit, envInt, jsonErrors } from "./guard.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
@@ -66,24 +67,14 @@ const DATA_DIR = process.env.ICHIKAWA_DATA_DIR ? path.resolve(process.env.ICHIKA
 const PKG_VERSION = (() => {
   try { return JSON.parse(readFileSync(path.join(REPO_ROOT, "package.json"), "utf8")).version || ""; } catch { return ""; }
 })();
-const RECIPES_DIR = path.join(DATA_DIR, "recipes");
-// Photo inbox: a phone snapshot of a cookbook page / recipe card parks here as
-// <id>.<ext> + a <id>.json sidecar until it is turned into a real recipe under
-// data/recipes/. Uploading stays DUMB storage — no AI, no key, no cost. The one
-// place that reads a photo with an LLM is the explicit
-// POST /api/recipes/photo/recipe below, which the user has to ask for.
-// Gitignored: these are personal photos.
-const PHOTO_DIR = path.join(DATA_DIR, "photo-inbox");
+// Every read/write of user data goes through the store (server/store.mjs, REL-02):
+// recipes, the photo inbox (a phone snapshot parks there as <id>.<ext> + <id>.json
+// until it becomes a recipe — dumb storage, no AI), and the small JSON documents.
+// userStore(req) is the one switch point: today every request is the owner's; with
+// accounts (REL-06/08) it becomes the signed-in user's store.
+const store = openStore(DATA_DIR);
+const userStore = (_req) => store.forUser("owner");
 const SEED_FILE = path.join(REPO_ROOT, "data", "recipes.sample.json");
-
-// Write-then-rename: a crash or a full disk mid-write leaves the old file, never
-// half a JSON document (the plan is rewritten on every tap).
-function writeJsonAtomic(file, value) {
-  mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2));
-  renameSync(tmp, file);
-}
 
 // Local calendar day (the kitchen's, not UTC) as YYYY-MM-DD.
 function todayLocal(d = new Date()) {
@@ -94,19 +85,13 @@ const DIST_DIR = path.join(REPO_ROOT, "dist");
 
 // Load the recipe corpus, falling back to the committed seed, then to empty.
 // Reports which source answered so the UI/logs can tell live corpus from seed.
-function loadIchikawaRecipes() {
+function loadIchikawaRecipes(st) {
   const recipes = [];
   // 1) personal corpus (gitignored) — one JSON per recipe (or a {recipes:[...]} bundle)
-  try {
-    for (const e of readdirSync(RECIPES_DIR, { withFileTypes: true })) {
-      if (!e.isFile() || !e.name.toLowerCase().endsWith(".json")) continue;
-      try {
-        const r = JSON.parse(readFileSync(path.join(RECIPES_DIR, e.name), "utf8"));
-        if (Array.isArray(r?.recipes)) recipes.push(...r.recipes);
-        else if (r && r.id) recipes.push(r);
-      } catch {}
-    }
-  } catch {}
+  for (const r of st.readCorpusFiles()) {
+    if (Array.isArray(r?.recipes)) recipes.push(...r.recipes);
+    else if (r && r.id) recipes.push(r);
+  }
   // Soft-removed recipes (keep:false, set via POST .../remove) stay excluded so a cull
   // persists across reloads. Seed recipes / anything without a keep field are kept.
   // fixRecipe: lines like "½ stuk(s) Ui" with no qty get their amount back out of
@@ -235,17 +220,8 @@ function newPhotoId() {
 
 // Read every sidecar in the inbox, newest first. A missing dir is not an error —
 // it just means nothing has been photographed yet.
-function readPhotoInbox() {
-  const items = [];
-  try {
-    for (const e of readdirSync(PHOTO_DIR, { withFileTypes: true })) {
-      if (!e.isFile() || !e.name.toLowerCase().endsWith(".json")) continue;
-      try {
-        const it = JSON.parse(readFileSync(path.join(PHOTO_DIR, e.name), "utf8"));
-        if (it && it.id && it.file) items.push(it);
-      } catch {}
-    }
-  } catch {}
+function readPhotoInbox(st) {
+  const items = st.listPhotos();
   return items.sort((a, b) => String(b.addedDate || "").localeCompare(String(a.addedDate || "")));
 }
 
@@ -318,27 +294,10 @@ function duplicateResponse(res, dup, extra = {}) {
 // silently eat the first. So snapshot the corpus before the call and put it back
 // whenever the result must not stand: a blocked duplicate, or an id collision
 // that has to be re-saved under a free id instead.
-function snapshotCorpus() {
-  const files = new Map();
+// (The snapshot itself lives in the store: st.snapshotRecipes().)
+function restoreCorpus(st, snap) {
   try {
-    for (const e of readdirSync(RECIPES_DIR, { withFileTypes: true })) {
-      if (!e.isFile() || !e.name.toLowerCase().endsWith(".json")) continue;
-      files.set(e.name, readFileSync(path.join(RECIPES_DIR, e.name), "utf8"));
-    }
-  } catch {} // no corpus dir yet — an empty snapshot just deletes whatever appeared
-  return files;
-}
-
-function restoreCorpus(snap) {
-  if (!snap) return;
-  try {
-    for (const e of readdirSync(RECIPES_DIR, { withFileTypes: true })) {
-      if (!e.isFile() || !e.name.toLowerCase().endsWith(".json")) continue;
-      const full = path.join(RECIPES_DIR, e.name);
-      const was = snap.get(e.name);
-      if (was === undefined) unlinkSync(full);
-      else if (was !== readFileSync(full, "utf8")) writeFileSync(full, was);
-    }
+    st.restoreRecipes(snap);
   } catch (err) {
     console.error("[ichikawa] corpus restore failed:", err?.message || err);
   }
@@ -376,8 +335,8 @@ app.use("/api", (req, res, next) => (req.method === "GET" || req.method === "HEA
 // odd characters, bounded. Runs before any handler touches the disk.
 app.param("id", (req, res, next, id) => (isSafeId(id) ? next() : res.status(400).json({ error: "invalid id" })));
 
-app.get("/api/recipes", (_req, res) => {
-  const { recipes, source } = loadIchikawaRecipes();
+app.get("/api/recipes", (req, res) => {
+  const { recipes, source } = loadIchikawaRecipes(userStore(req));
   res.json({ recipes, source, count: recipes.length });
 });
 
@@ -413,7 +372,8 @@ app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
 
   // The link alone already catches the common case (same page pasted twice), and
   // it catches it before a single byte is fetched.
-  const { recipes: before, source } = loadIchikawaRecipes();
+  const st = userStore(req);
+  const { recipes: before, source } = loadIchikawaRecipes(st);
   if (!force) {
     const dup = findDuplicate(before, { sourceUrl: url });
     if (dup) return duplicateResponse(res, dup);
@@ -421,14 +381,14 @@ app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
   // processUrl writes straight into RECIPES_DIR, and the loader flips to
   // corpus-only the moment any file is there — so on a seed install the first
   // add would hide the seed and, with it, everything the guard compares against.
-  if (source === "seed") materializeSeedIfEmpty();
-  const snapshot = snapshotCorpus();
+  if (source === "seed") materializeSeedIfEmpty(st);
+  const snapshot = st.snapshotRecipes();
 
   try {
     // Bound the whole fetch+render so a slow/blocking site fails with a message
     // instead of hanging the request until the browser/tunnel drops it ("Load failed").
     let recipe = await Promise.race([
-      processUrl(url),
+      processUrl(url, { recipesDir: st.recipesDir }),
       new Promise((_, reject) => setTimeout(() => reject(new Error("__timeout__")), 55000)),
     ]);
     // The title only exists once the page is read, so the second half of the
@@ -436,7 +396,7 @@ app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
     if (!force) {
       const dup = findDuplicate(before, { title: recipe.title, sourceUrl: recipe.sourceUrl, exceptId: recipe.id });
       if (dup) {
-        restoreCorpus(snapshot);
+        restoreCorpus(st, snapshot);
         return duplicateResponse(res, dup);
       }
     }
@@ -450,11 +410,11 @@ app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
     // processUrl just merged over. Undo that and give this one a free id.
     const collided = before.find((r) => r.id === recipe.id && canonicalUrl(r.sourceUrl) !== canonicalUrl(recipe.sourceUrl));
     if (collided) {
-      restoreCorpus(snapshot);
-      recipe = { ...recipe, id: freeRecipeId(recipe.id) };
+      restoreCorpus(st, snapshot);
+      recipe = { ...recipe, id: freeRecipeId(st, recipe.id) };
     }
     if (collided || unculled) {
-      writeFileSync(path.join(RECIPES_DIR, `${recipe.id}.json`), JSON.stringify(recipe, null, 2));
+      st.writeRecipe(recipe.id, recipe);
     }
     return res.json({ ok: true, recipe });
   } catch (err) {
@@ -476,12 +436,13 @@ app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
 app.post("/api/recipes/:id/remove", (req, res) => {
   const id = req.params.id;
   if (!id || /[\\/]/.test(id) || id.includes("..")) return res.status(400).json({ error: "invalid id" });
-  const file = path.join(RECIPES_DIR, `${id}.json`);
-  if (!existsSync(file)) return res.status(404).json({ error: "recipe not found" });
+  const st = userStore(req);
+  if (!st.hasRecipe(id)) return res.status(404).json({ error: "recipe not found" });
   try {
-    const r = JSON.parse(readFileSync(file, "utf8"));
+    const r = st.readRecipe(id);
+    if (!r) throw new Error("unreadable recipe file");
     r.keep = false;
-    writeFileSync(file, JSON.stringify(r, null, 2));
+    st.writeRecipe(id, r);
     return res.json({ ok: true });
   } catch {
     return res.status(500).json({ error: "failed to remove recipe" });
@@ -502,25 +463,24 @@ app.put("/api/recipes/:id/ingredients", (req, res) => {
   if (!ingredients) return res.status(400).json({ error: "invalid ingredients" });
 
   const safeId = (rid) => rid && !/[\\/]/.test(rid) && !rid.includes("..");
-  const file = path.join(RECIPES_DIR, `${id}.json`);
+  const st = userStore(req);
   try {
-    if (existsSync(file)) {
-      const r = JSON.parse(readFileSync(file, "utf8"));
+    if (st.hasRecipe(id)) {
+      const r = st.readRecipe(id);
+      if (!r) throw new Error("unreadable recipe file");
       r.ingredients = ingredients;
-      writeFileSync(file, JSON.stringify(r, null, 2));
+      st.writeRecipe(id, r);
       return res.json({ ok: true, ingredients });
     }
     // No corpus file — the recipe lives only in the seed. Materialize the served
     // set (excludes soft-removed recipes already) so nothing disappears, applying
     // the edit to the target on the way out.
-    const { recipes } = loadIchikawaRecipes();
+    const { recipes } = loadIchikawaRecipes(st);
     if (!recipes.some((r) => r.id === id)) return res.status(404).json({ error: "recipe not found" });
-    mkdirSync(RECIPES_DIR, { recursive: true });
     for (const r of recipes) {
       if (!r || !safeId(r.id)) continue;
-      const f = path.join(RECIPES_DIR, `${r.id}.json`);
-      if (existsSync(f)) continue; // don't clobber a real corpus file
-      writeFileSync(f, JSON.stringify(r.id === id ? { ...r, ingredients } : r, null, 2));
+      if (st.hasRecipe(r.id)) continue; // don't clobber a real corpus file
+      st.writeRecipe(r.id, r.id === id ? { ...r, ingredients } : r);
     }
     return res.json({ ok: true, ingredients });
   } catch {
@@ -541,27 +501,26 @@ app.put("/api/recipes/:id", (req, res) => {
   if (!Object.keys(patch).length) return res.status(400).json({ error: "no editable fields" });
 
   const safeId = (rid) => rid && !/[\\/]/.test(rid) && !rid.includes("..");
-  const file = path.join(RECIPES_DIR, `${id}.json`);
+  const st = userStore(req);
   try {
-    if (existsSync(file)) {
-      const r = JSON.parse(readFileSync(file, "utf8"));
+    if (st.hasRecipe(id)) {
+      const r = st.readRecipe(id);
+      if (!r) throw new Error("unreadable recipe file");
       const merged = { ...r, ...patch };
-      writeFileSync(file, JSON.stringify(merged, null, 2));
+      st.writeRecipe(id, merged);
       return res.json({ ok: true, recipe: merged });
     }
     // No corpus file — the recipe lives only in the seed. Materialize the served
     // set (excludes soft-removed recipes already) so nothing disappears, applying
     // the patch to the target on the way out.
-    const { recipes } = loadIchikawaRecipes();
+    const { recipes } = loadIchikawaRecipes(st);
     const target = recipes.find((r) => r.id === id);
     if (!target) return res.status(404).json({ error: "recipe not found" });
     const mergedTarget = { ...target, ...patch };
-    mkdirSync(RECIPES_DIR, { recursive: true });
     for (const r of recipes) {
       if (!r || !safeId(r.id)) continue;
-      const f = path.join(RECIPES_DIR, `${r.id}.json`);
-      if (existsSync(f)) continue; // don't clobber a real corpus file
-      writeFileSync(f, JSON.stringify(r.id === id ? mergedTarget : r, null, 2));
+      if (st.hasRecipe(r.id)) continue; // don't clobber a real corpus file
+      st.writeRecipe(r.id, r.id === id ? mergedTarget : r);
     }
     return res.json({ ok: true, recipe: mergedTarget });
   } catch {
@@ -578,12 +537,10 @@ app.put("/api/recipes/:id", (req, res) => {
 //
 // Missing/corrupt file degrades to an empty pantry — never a 500, same contract
 // as the recipe loader above.
-const PANTRY_FILE = path.join(DATA_DIR, "pantry.json");
 const MAX_PANTRY = 400;
 // Manual shopping-list extras — things no recipe covers (toothpaste, coffee,
 // washing-up liquid). Durable for the same reason as the pantry: what you add
 // at the laptop has to show up on the phone in the aisle.
-const SHOPPING_FILE = path.join(DATA_DIR, "shopping.json");
 
 // qty is a finite number ≥ 0, or null meaning "have some, amount unknown"
 // (the spice-rack case — see src/lib/pantry.js for the rule).
@@ -614,17 +571,18 @@ function sanitizePantry(input) {
   return out;
 }
 
-function readPantry() {
+function readPantry(st) {
+  const raw = st.readDoc("pantry");
+  if (!raw) return [];
   try {
-    const raw = JSON.parse(readFileSync(PANTRY_FILE, "utf8"));
     return sanitizePantry(Array.isArray(raw) ? raw : raw?.items) || [];
   } catch {
     return [];
   }
 }
 
-app.get("/api/pantry", (_req, res) => {
-  const items = readPantry();
+app.get("/api/pantry", (req, res) => {
+  const items = readPantry(userStore(req));
   res.json({ items, count: items.length });
 });
 
@@ -632,7 +590,7 @@ app.put("/api/pantry", (req, res) => {
   const items = sanitizePantry(req.body?.items);
   if (!items) return res.status(400).json({ error: "invalid pantry" });
   try {
-    writeJsonAtomic(PANTRY_FILE, { items, updated: new Date().toISOString() });
+    userStore(req).writeDoc("pantry", { items, updated: new Date().toISOString() });
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save pantry" });
@@ -663,17 +621,18 @@ function sanitizeShopping(input) {
   return out;
 }
 
-function readShopping() {
+function readShopping(st) {
+  const raw = st.readDoc("shopping");
+  if (!raw) return [];
   try {
-    const raw = JSON.parse(readFileSync(SHOPPING_FILE, "utf8"));
     return sanitizeShopping(Array.isArray(raw) ? raw : raw?.items) || [];
   } catch {
     return [];
   }
 }
 
-app.get("/api/shopping", (_req, res) => {
-  const items = readShopping();
+app.get("/api/shopping", (req, res) => {
+  const items = readShopping(userStore(req));
   res.json({ items, count: items.length });
 });
 
@@ -681,7 +640,7 @@ app.put("/api/shopping", (req, res) => {
   const items = sanitizeShopping(req.body?.items);
   if (!items) return res.status(400).json({ error: "invalid shopping list" });
   try {
-    writeJsonAtomic(SHOPPING_FILE, { items, updated: new Date().toISOString() });
+    userStore(req).writeDoc("shopping", { items, updated: new Date().toISOString() });
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save shopping list" });
@@ -695,7 +654,6 @@ app.put("/api/shopping", (req, res) => {
 // shopping.js lineKey) so ticks survive across devices the same way they do for
 // the week list. Nothing here talks to the pantry or the plan — a quick list is
 // a standalone trip.
-const QUICKLIST_FILE = path.join(DATA_DIR, "quicklist.json");
 const MAX_QUICK = 400;
 
 function sanitizeQuicklist(input) {
@@ -713,17 +671,17 @@ function sanitizeQuicklist(input) {
   return { items, checked };
 }
 
-function readQuicklist() {
+function readQuicklist(st) {
   try {
-    const raw = JSON.parse(readFileSync(QUICKLIST_FILE, "utf8"));
+    const raw = st.readDoc("quicklist");
     return sanitizeQuicklist(raw) || { items: [], checked: [] };
   } catch {
     return { items: [], checked: [] };
   }
 }
 
-app.get("/api/quicklist", (_req, res) => {
-  const { items, checked } = readQuicklist();
+app.get("/api/quicklist", (req, res) => {
+  const { items, checked } = readQuicklist(userStore(req));
   res.json({ items, checked, count: items.length });
 });
 
@@ -731,7 +689,7 @@ app.put("/api/quicklist", (req, res) => {
   const doc = sanitizeQuicklist(req.body);
   if (!doc) return res.status(400).json({ error: "invalid quick list" });
   try {
-    writeJsonAtomic(QUICKLIST_FILE, { ...doc, updated: new Date().toISOString() });
+    userStore(req).writeDoc("quicklist", { ...doc, updated: new Date().toISOString() });
     return res.json({ ok: true, ...doc });
   } catch {
     return res.status(500).json({ error: "failed to save the quick list" });
@@ -815,19 +773,19 @@ app.post(SCAN_PATH, heavyLimiter, express.json({ limit: "25mb" }), async (req, r
 // Edited by hand, never emptied by a shop; the shopping screen copies ticked
 // lines onto the extras above. Same whole-array GET/PUT contract, one shared
 // gate (src/lib/regulars.js) for server and client.
-const REGULARS_FILE = path.join(DATA_DIR, "regulars.json");
 
-function readRegulars() {
+function readRegulars(st) {
+  const raw = st.readDoc("regulars");
+  if (!raw) return [];
   try {
-    const raw = JSON.parse(readFileSync(REGULARS_FILE, "utf8"));
     return sanitizeRegulars(Array.isArray(raw) ? raw : raw?.items) || [];
   } catch {
     return [];
   }
 }
 
-app.get("/api/regulars", (_req, res) => {
-  const items = readRegulars();
+app.get("/api/regulars", (req, res) => {
+  const items = readRegulars(userStore(req));
   res.json({ items, count: items.length });
 });
 
@@ -835,7 +793,7 @@ app.put("/api/regulars", (req, res) => {
   const items = sanitizeRegulars(req.body?.items);
   if (!items) return res.status(400).json({ error: "invalid regulars" });
   try {
-    writeJsonAtomic(REGULARS_FILE, { items, updated: new Date().toISOString() });
+    userStore(req).writeDoc("regulars", { items, updated: new Date().toISOString() });
     return res.json({ ok: true, items });
   } catch {
     return res.status(500).json({ error: "failed to save regulars" });
@@ -849,18 +807,18 @@ app.put("/api/regulars", (req, res) => {
 // whole-doc GET/PUT like the pantry; src/lib/plan.js sanitizePlanDoc() is the
 // one gate the server and the client both run it through. `updated` lets a
 // client see that another device wrote after it.
-const PLAN_FILE = path.join(DATA_DIR, "plan.json");
 
-function readPlan() {
+function readPlan(st) {
   try {
-    const raw = JSON.parse(readFileSync(PLAN_FILE, "utf8"));
+    const raw = st.readDoc("plan");
+    if (!raw) throw new Error("no plan yet");
     return { ...sanitizePlanDoc(raw, todayLocal()), updated: typeof raw?.updated === "string" ? raw.updated : null };
   } catch {
     return { ...sanitizePlanDoc({}, todayLocal()), updated: null };
   }
 }
 
-app.get("/api/plan", (_req, res) => res.json(readPlan()));
+app.get("/api/plan", (req, res) => res.json(readPlan(userStore(req))));
 
 app.put("/api/plan", (req, res) => {
   if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
@@ -868,7 +826,7 @@ app.put("/api/plan", (req, res) => {
   }
   const doc = { ...sanitizePlanDoc(req.body, todayLocal()), updated: new Date().toISOString() };
   try {
-    writeJsonAtomic(PLAN_FILE, doc);
+    userStore(req).writeDoc("plan", doc);
     return res.json({ ok: true, ...doc });
   } catch {
     return res.status(500).json({ error: "failed to save the plan" });
@@ -879,12 +837,11 @@ app.put("/api/plan", (req, res) => {
 // Append-only log written by "Cooked it" (and removed by its undo). Feeds the
 // "last cooked" line on a recipe, the recently-cooked strip, and Surprise me,
 // which skips what was eaten in the last two weeks.
-const HISTORY_FILE = path.join(DATA_DIR, "history.json");
 const MAX_HISTORY = 3000;
 
-function readHistory() {
+function readHistory(st) {
   try {
-    const raw = JSON.parse(readFileSync(HISTORY_FILE, "utf8"));
+    const raw = st.readDoc("history");
     const items = Array.isArray(raw) ? raw : raw?.items;
     return Array.isArray(items) ? items.filter((it) => it && typeof it.id === "string" && typeof it.recipeId === "string") : [];
   } catch {
@@ -892,8 +849,8 @@ function readHistory() {
   }
 }
 
-app.get("/api/history", (_req, res) => {
-  const items = readHistory().sort((a, b) => String(b.date).localeCompare(String(a.date)));
+app.get("/api/history", (req, res) => {
+  const items = readHistory(userStore(req)).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   res.json({ items, count: items.length });
 });
 
@@ -907,8 +864,9 @@ app.post("/api/history", (req, res) => {
   const servings = Number.isFinite(Number(b.servings)) && Number(b.servings) > 0 ? Math.min(99, Math.round(Number(b.servings))) : null;
   const item = { id: newPhotoId(), recipeId, title: sanitizeStr(b.title) || recipeId, date, servings };
   try {
-    const items = [item, ...readHistory()].slice(0, MAX_HISTORY);
-    writeJsonAtomic(HISTORY_FILE, { items, updated: new Date().toISOString() });
+    const st = userStore(req);
+    const items = [item, ...readHistory(st)].slice(0, MAX_HISTORY);
+    st.writeDoc("history", { items, updated: new Date().toISOString() });
     return res.json({ ok: true, item });
   } catch {
     return res.status(500).json({ error: "failed to save the history" });
@@ -917,11 +875,12 @@ app.post("/api/history", (req, res) => {
 
 app.delete("/api/history/:id", (req, res) => {
   const id = req.params.id;
-  const items = readHistory();
+  const st = userStore(req);
+  const items = readHistory(st);
   const next = items.filter((it) => it.id !== id);
   if (next.length === items.length) return res.status(404).json({ error: "not found" });
   try {
-    writeJsonAtomic(HISTORY_FILE, { items: next, updated: new Date().toISOString() });
+    st.writeDoc("history", { items: next, updated: new Date().toISOString() });
     return res.json({ ok: true });
   } catch {
     return res.status(500).json({ error: "failed to save the history" });
@@ -969,9 +928,7 @@ app.post(PHOTO_UPLOAD_PATH, uploadLimiter, express.json({ limit: "25mb" }), (req
       addedDate: new Date().toISOString(),
       status: "pending",
     };
-    mkdirSync(PHOTO_DIR, { recursive: true });
-    writeFileSync(path.join(PHOTO_DIR, item.file), buf);
-    writeFileSync(path.join(PHOTO_DIR, `${id}.json`), JSON.stringify(item, null, 2));
+    userStore(req).writePhoto(item, buf);
     return res.json({ ok: true, item });
   } catch (err) {
     console.error("[ichikawa] photo save failed:", err?.message || err);
@@ -992,9 +949,9 @@ app.use((err, req, res, next) => {
 app.use(jsonErrors);
 
 // The still-to-process queue — newest first. A missing dir just means an empty inbox.
-app.get("/api/recipes/photo-inbox", (_req, res) => {
+app.get("/api/recipes/photo-inbox", (req, res) => {
   try {
-    return res.json({ items: readPhotoInbox().filter((it) => it.status === "pending") });
+    return res.json({ items: readPhotoInbox(userStore(req)).filter((it) => it.status === "pending") });
   } catch {
     return res.status(500).json({ error: "failed to read photo inbox" });
   }
@@ -1005,14 +962,13 @@ app.get("/api/recipes/photo-inbox", (_req, res) => {
 app.get("/api/recipes/photo/:id/image", (req, res) => {
   const id = req.params.id;
   if (!id || /[\\/]/.test(id) || id.includes("..")) return res.status(400).json({ error: "invalid id" });
-  const sidecar = path.join(PHOTO_DIR, `${id}.json`);
-  if (!existsSync(sidecar)) return res.status(404).json({ error: "photo not found" });
+  const st = userStore(req);
+  if (!st.hasPhoto(id)) return res.status(404).json({ error: "photo not found" });
   try {
-    const item = JSON.parse(readFileSync(sidecar, "utf8"));
-    const name = String(item?.file || "");
-    if (!name || /[\\/]/.test(name) || name.includes("..")) return res.status(404).json({ error: "photo not found" });
-    const file = path.join(PHOTO_DIR, name);
-    if (!existsSync(file)) return res.status(404).json({ error: "photo not found" });
+    const item = st.readPhoto(id);
+    if (!item) throw new Error("unreadable sidecar");
+    const file = st.photoPath(item); // null for a missing image or a name that isn't plain
+    if (!file) return res.status(404).json({ error: "photo not found" });
     res.type(item.mime || "application/octet-stream");
     return res.sendFile(file);
   } catch {
@@ -1025,16 +981,8 @@ app.get("/api/recipes/photo/:id/image", (req, res) => {
 app.delete("/api/recipes/photo/:id", (req, res) => {
   const id = req.params.id;
   if (!id || /[\\/]/.test(id) || id.includes("..")) return res.status(400).json({ error: "invalid id" });
-  const sidecar = path.join(PHOTO_DIR, `${id}.json`);
-  if (!existsSync(sidecar)) return res.status(404).json({ error: "photo not found" });
   try {
-    let name = "";
-    try { name = String(JSON.parse(readFileSync(sidecar, "utf8"))?.file || ""); } catch {}
-    if (name && !/[\\/]/.test(name) && !name.includes("..")) {
-      const file = path.join(PHOTO_DIR, name);
-      if (existsSync(file)) unlinkSync(file);
-    }
-    unlinkSync(sidecar);
+    if (!userStore(req).deletePhoto(id)) return res.status(404).json({ error: "photo not found" });
     return res.json({ ok: true });
   } catch {
     return res.status(500).json({ error: "failed to delete photo" });
@@ -1066,36 +1014,33 @@ const CONVERT_ERRORS = {
 // RECIPES_DIR, so writing the first file while the app is still on the seed
 // would hide the entire seed. Same copy-on-write the edit routes do: materialize
 // the served set first, then the new recipe is simply one more file.
-function materializeSeedIfEmpty() {
-  const { recipes, source } = loadIchikawaRecipes();
+function materializeSeedIfEmpty(st) {
+  const { recipes, source } = loadIchikawaRecipes(st);
   if (source !== "seed") return;
-  mkdirSync(RECIPES_DIR, { recursive: true });
   for (const r of recipes) {
     if (!r || !r.id || /[\\/]/.test(r.id) || r.id.includes("..")) continue;
-    const f = path.join(RECIPES_DIR, `${r.id}.json`);
-    if (!existsSync(f)) writeFileSync(f, JSON.stringify(r, null, 2));
+    if (!st.hasRecipe(r.id)) st.writeRecipe(r.id, r);
   }
 }
 
 // Never overwrite an existing recipe: two photos of two different "Pasta" pages
 // both slugify to `pasta`, so the second one becomes `pasta-2`.
-function freeRecipeId(base) {
+function freeRecipeId(st, base) {
   const safe = base && !/[\\/]/.test(base) && !base.includes("..") ? base : "recipe";
-  if (!existsSync(path.join(RECIPES_DIR, `${safe}.json`))) return safe;
+  if (!st.hasRecipe(safe)) return safe;
   for (let n = 2; n < 100; n++) {
-    if (!existsSync(path.join(RECIPES_DIR, `${safe}-${n}.json`))) return `${safe}-${n}`;
+    if (!st.hasRecipe(`${safe}-${n}`)) return `${safe}-${n}`;
   }
   return `${safe}-${Date.now()}`;
 }
 
 // Write a finished photo→recipe into the corpus and clear its pages from the
 // queue. Shared by a fresh read and by the redeemed "save it anyway".
-function savePhotoRecipe(res, recipe, ids) {
+function savePhotoRecipe(res, st, recipe, ids) {
   try {
-    materializeSeedIfEmpty();
-    mkdirSync(RECIPES_DIR, { recursive: true });
-    recipe.id = freeRecipeId(recipe.id);
-    writeFileSync(path.join(RECIPES_DIR, `${recipe.id}.json`), JSON.stringify(recipe, null, 2));
+    materializeSeedIfEmpty(st);
+    recipe.id = freeRecipeId(st, recipe.id);
+    st.writeRecipe(recipe.id, recipe);
   } catch (err) {
     console.error("[ichikawa] photo→recipe save failed:", err?.message || err);
     return res.status(500).json({ error: "the recipe could not be saved" });
@@ -1105,11 +1050,11 @@ function savePhotoRecipe(res, recipe, ids) {
   // re-read after a bad transcription) still works. A failure here is cosmetic —
   // the recipe is already saved, so don't fail the request over it.
   for (const raw of ids) {
-    const sidecar = path.join(PHOTO_DIR, `${String(raw)}.json`);
     try {
-      const item = JSON.parse(readFileSync(sidecar, "utf8"));
-      writeFileSync(sidecar, JSON.stringify({ ...item, status: "done", recipeId: recipe.id,
-        processedDate: new Date().toISOString() }, null, 2));
+      const item = st.readPhoto(String(raw));
+      if (!item) continue;
+      st.updatePhoto(String(raw), { ...item, status: "done", recipeId: recipe.id,
+        processedDate: new Date().toISOString() });
     } catch {}
   }
 
@@ -1145,7 +1090,7 @@ app.post("/api/recipes/photo/recipe", heavyLimiter, async (req, res) => {
   if (pending) {
     const held = takePendingRecipe(pending);
     if (!held) return res.status(410).json({ error: "that reading expired — please read the pages again" });
-    return savePhotoRecipe(res, held.recipe, held.ids);
+    return savePhotoRecipe(res, userStore(req), held.recipe, held.ids);
   }
 
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
@@ -1156,19 +1101,18 @@ app.post("/api/recipes/photo/recipe", heavyLimiter, async (req, res) => {
   if (!hasCredentials()) return res.status(503).json({ error: CONVERT_ERRORS.__no_key__[1] });
 
   // Load every page first — a missing/bad id must fail before anything is billed.
+  const st = userStore(req);
   const images = [];
   const notes = [];
   for (const raw of ids) {
     const id = String(raw ?? "");
     if (!isSafeId(id)) return res.status(400).json({ error: "invalid id" });
-    const sidecar = path.join(PHOTO_DIR, `${id}.json`);
-    if (!existsSync(sidecar)) return res.status(404).json({ error: "photo not found" });
+    if (!st.hasPhoto(id)) return res.status(404).json({ error: "photo not found" });
     try {
-      const item = JSON.parse(readFileSync(sidecar, "utf8"));
-      const name = String(item?.file || "");
-      if (!name || /[\\/]/.test(name) || name.includes("..")) return res.status(404).json({ error: "photo not found" });
-      const file = path.join(PHOTO_DIR, name);
-      if (!existsSync(file)) return res.status(404).json({ error: "photo not found" });
+      const item = st.readPhoto(id);
+      if (!item) throw new Error("unreadable sidecar");
+      const file = st.photoPath(item);
+      if (!file) return res.status(404).json({ error: "photo not found" });
       images.push({ base64: readFileSync(file).toString("base64"), mime: String(item.mime || "") });
       if (item.note) notes.push(String(item.note));
     } catch {
@@ -1193,12 +1137,12 @@ app.post("/api/recipes/photo/recipe", heavyLimiter, async (req, res) => {
   // in the queue, and the finished read waits under a token in case the answer
   // is "both of them are mine".
   if (req.body?.force !== true) {
-    const { recipes: existing } = loadIchikawaRecipes();
+    const { recipes: existing } = loadIchikawaRecipes(st);
     const dup = findDuplicate(existing, { title: recipe.title, sourceUrl: recipe.sourceUrl });
     if (dup) return duplicateResponse(res, dup, { pending: holdPendingRecipe(recipe, ids.map(String)) });
   }
 
-  return savePhotoRecipe(res, recipe, ids);
+  return savePhotoRecipe(res, st, recipe, ids);
 });
 
 // Serve the built UI. Static assets first, then SPA fallback to index.html for any

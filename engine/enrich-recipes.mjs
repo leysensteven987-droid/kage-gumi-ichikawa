@@ -510,7 +510,9 @@ async function fetchViaBrowser(url) {
   }
 }
 
-export async function processUrl(url) {
+// opts.recipesDir: where the recipe is written — the server passes the user's store
+// folder (server/store.mjs); the CLI uses data/recipes.
+export async function processUrl(url, { recipesDir = RECIPES_DIR } = {}) {
   // Refuse a private/local link before either fetch path touches it (code URL_BLOCKED).
   await assertPublicUrl(url);
   let nodes = [];
@@ -543,11 +545,11 @@ export async function processUrl(url) {
   }
 
   const fresh = normalizeRecipe(recipeNode, url);
-  const outPath = path.join(RECIPES_DIR, `${fresh.id}.json`);
+  const outPath = path.join(recipesDir, `${fresh.id}.json`);
   const existing = loadExisting(outPath);
   const merged = mergeWithExisting(fresh, existing);
 
-  fs.mkdirSync(RECIPES_DIR, { recursive: true });
+  fs.mkdirSync(recipesDir, { recursive: true });
   fs.writeFileSync(outPath, JSON.stringify(merged, null, 2) + '\n');
 
   console.error(`[ichikawa] ${url} — OK (${via}) -> ${merged.id}.json`);
