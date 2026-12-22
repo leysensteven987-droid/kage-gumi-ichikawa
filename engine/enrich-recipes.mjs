@@ -354,15 +354,16 @@ function getBrowser() {
 
 // SSRF-guarded (engine/safe-fetch.mjs): public addresses only, pinned at connect time,
 // redirects re-checked, 15 s and 5 MB (decompressed) bounds.
+// Returns { nodes, finalUrl } — finalUrl is where the checked redirect chain ended.
 async function fetchViaPlainHttp(url) {
-  const { text } = await safeFetchText(url, {
+  const { text, url: finalUrl } = await safeFetchText(url, {
     headers: {
       'User-Agent': BROWSER_UA,
       Accept: 'text/html,application/xhtml+xml',
       'Accept-Language': 'en-US,en;q=0.9',
     },
   });
-  return extractJsonLdNodesFromHtml(text);
+  return { nodes: extractJsonLdNodesFromHtml(text), finalUrl };
 }
 
 // Runs IN the page (via page.evaluate) — no closures over Node scope. Builds a
@@ -514,8 +515,15 @@ export async function processUrl(url) {
   await assertPublicUrl(url);
   let nodes = [];
   let via = 'fetch';
+  // Where the browser fallback starts. When the plain fetch got an answer, its
+  // redirect chain was already checked hop by hop, so the browser opens the END of
+  // that chain: Playwright cannot route the hops of a server redirect, and starting
+  // at the final page leaves only redirects that differ per browser (cookies, UA).
+  let browserUrl = url;
   try {
-    nodes = await fetchViaPlainHttp(url);
+    const plain = await fetchViaPlainHttp(url);
+    nodes = plain.nodes;
+    browserUrl = plain.finalUrl || url;
   } catch (err) {
     // A guard refusal (e.g. a redirect into the LAN) must not be retried in the browser.
     if (err?.code === 'URL_BLOCKED') throw err;
@@ -526,7 +534,7 @@ export async function processUrl(url) {
   if (!recipeNode) {
     via = 'browser';
     console.error(`[ichikawa] ${url} — no Recipe JSON-LD via plain fetch, falling back to headless browser`);
-    const out = await fetchViaBrowser(url);
+    const out = await fetchViaBrowser(browserUrl);
     recipeNode = findRecipeNode(out.nodes) || out.microdataNode || null;
   }
 
