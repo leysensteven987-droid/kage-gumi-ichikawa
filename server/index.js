@@ -23,6 +23,7 @@ import { scanShoppingList } from "../engine/scan-shopping-list.mjs";
 import { ocrShoppingList } from "../engine/ocr-shopping-list.mjs";
 import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
+import { isSafeId, sniffImage, rateLimit, envInt, jsonErrors } from "./guard.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
 import { fixRecipe } from "../src/lib/ingredients.js";
 import { sanitizeRegulars } from "../src/lib/regulars.js";
@@ -212,6 +213,9 @@ const PHOTO_MIME_EXT = {
   "image/heic": "heic",
   "image/heif": "heif",
 };
+// HEIC and HEIF share one container and phones label them either way.
+const sameImageType = (sniffed, declared) => !!sniffed && (sniffed === declared ||
+  (/^image\/hei[cf]$/.test(sniffed) && /^image\/hei[cf]$/.test(declared)));
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024; // ~15 MB decoded — a phone photo, not a scan dump
 const MAX_NOTE = 200;
 
@@ -345,6 +349,20 @@ app.use(httpsOnly); // before lock — the passphrase page must never render ove
 // Liveness probe for the deploy smoke test — answered BEFORE the lock, and it
 // carries nothing but the service name and version.
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "ichikawa", version: PKG_VERSION }));
+// ─── Abuse limits (REL-03) — per client IP, in memory ───────────────────────
+// Passphrase guesses: a handful per quarter hour, counted BEFORE the lock sees them.
+// Writes: generous (a fast tapper on the plan stays far under). Heavy: the routes
+// that fetch the web, read photos with Claude or OCR — slow and/or billed. Uploads:
+// 15 MB each, so a separate, tighter bucket than plain writes. ICHIKAWA_RATE_* let
+// the test suite lower a limit; production uses the defaults.
+const unlockLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: envInt("ICHIKAWA_RATE_UNLOCK", 10),
+  message: "too many attempts — please wait 15 minutes and try again" });
+const writeLimiter = rateLimit({ windowMs: 60 * 1000, max: envInt("ICHIKAWA_RATE_WRITE", 300) });
+const heavyLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: envInt("ICHIKAWA_RATE_HEAVY", 20),
+  message: "that is a lot of reading in a short time — please wait a few minutes" });
+const uploadLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: envInt("ICHIKAWA_RATE_UPLOAD", 60),
+  message: "too many photos in a short time — please wait a few minutes" });
+app.post("/__unlock", unlockLimiter);
 app.use(lock); // FIRST gate — everything below is behind it, including static + /api
 // Every route keeps the SMALL default body limit (~100kb) — except the photo
 // upload, which brings its own 25mb parser. The global parser has to step aside
@@ -353,6 +371,10 @@ const PHOTO_UPLOAD_PATH = "/api/recipes/photo";
 const SCAN_PATH = "/api/quicklist/scan"; // one-shot OCR of a list screenshot (25mb parser, no storage)
 const jsonSmall = express.json();
 app.use((req, res, next) => ((req.path === PHOTO_UPLOAD_PATH || req.path === SCAN_PATH) ? next() : jsonSmall(req, res, next)));
+app.use("/api", (req, res, next) => (req.method === "GET" || req.method === "HEAD" ? next() : writeLimiter(req, res, next)));
+// One id rule for every :id route (recipes, photos, history): no path tricks, no
+// odd characters, bounded. Runs before any handler touches the disk.
+app.param("id", (req, res, next, id) => (isSafeId(id) ? next() : res.status(400).json({ error: "invalid id" })));
 
 app.get("/api/recipes", (_req, res) => {
   const { recipes, source } = loadIchikawaRecipes();
@@ -364,7 +386,7 @@ app.get("/api/recipes", (_req, res) => {
 // `npm run enrich` engine uses, exposed so the app (phone included) can add a recipe
 // without the command line. Returns the normalized recipe so the UI can show it at once.
 const BLOCKED_LINK_MSG = "that link points to a private or local address — only public recipe pages can be added";
-app.post("/api/recipes/add", async (req, res) => {
+app.post("/api/recipes/add", heavyLimiter, async (req, res) => {
   const url = typeof req.body?.url === "string" ? req.body.url.trim() : "";
   if (!url) return res.status(400).json({ error: "please provide a recipe URL" });
   let parsed;
@@ -743,7 +765,7 @@ function itemsToText(items) {
     .join("\n");
 }
 
-app.post(SCAN_PATH, express.json({ limit: "25mb" }), async (req, res) => {
+app.post(SCAN_PATH, heavyLimiter, express.json({ limit: "25mb" }), async (req, res) => {
   const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl : "";
   const m = /^data:([a-z0-9.+/-]+);base64,(.*)$/is.exec(dataUrl.trim());
   if (!m) return res.status(400).json({ error: "no valid photo received" });
@@ -760,6 +782,10 @@ app.post(SCAN_PATH, express.json({ limit: "25mb" }), async (req, res) => {
   if (!buf.length) return res.status(400).json({ error: "no valid photo received" });
   if (buf.length > MAX_PHOTO_BYTES) {
     return res.status(413).json({ error: "that photo is too large (max 15 MB) — please shrink it" });
+  }
+  // The bytes must BE the image the label claims (REL-03) — a renamed file is refused.
+  if (!sameImageType(sniffImage(buf), mime)) {
+    return res.status(400).json({ error: "that file is not a photo (JPG, PNG or WEBP)" });
   }
 
   try {
@@ -874,7 +900,7 @@ app.get("/api/history", (_req, res) => {
 app.post("/api/history", (req, res) => {
   const b = req.body || {};
   const recipeId = typeof b.recipeId === "string" ? b.recipeId.trim() : "";
-  if (!recipeId || recipeId.length > 200 || /[\\/]/.test(recipeId) || recipeId.includes("..")) {
+  if (!isSafeId(recipeId)) {
     return res.status(400).json({ error: "invalid recipe" });
   }
   const date = /^\d{4}-\d{2}-\d{2}$/.test(String(b.date ?? "")) ? String(b.date) : todayLocal();
@@ -909,7 +935,7 @@ app.delete("/api/history/:id", (req, res) => {
 //
 // The 25 MB body parser is mounted on THIS ROUTE ONLY; the global express.json()
 // keeps its small default limit so a normal API route can't be flooded.
-app.post(PHOTO_UPLOAD_PATH, express.json({ limit: "25mb" }), (req, res) => {
+app.post(PHOTO_UPLOAD_PATH, uploadLimiter, express.json({ limit: "25mb" }), (req, res) => {
   const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl : "";
   const m = /^data:([a-z0-9.+/-]+);base64,(.*)$/is.exec(dataUrl.trim());
   if (!m) return res.status(400).json({ error: "no valid photo received" });
@@ -926,6 +952,11 @@ app.post(PHOTO_UPLOAD_PATH, express.json({ limit: "25mb" }), (req, res) => {
   if (!buf.length) return res.status(400).json({ error: "no valid photo received" });
   if (buf.length > MAX_PHOTO_BYTES) {
     return res.status(413).json({ error: "that photo is too large (max 15 MB) — please shrink it" });
+  }
+  // Stored bytes must BE the image type their extension says (REL-03): sniffed from
+  // the magic bytes, never trusted from the data-URL label.
+  if (!sameImageType(sniffImage(buf), mime)) {
+    return res.status(400).json({ error: "that file is not a photo (JPG, PNG, WEBP or HEIC)" });
   }
 
   try {
@@ -957,6 +988,8 @@ app.use((err, req, res, next) => {
   }
   return next(err);
 });
+// Any other bad / oversized JSON body on /api answers JSON { error }, not an HTML page.
+app.use(jsonErrors);
 
 // The still-to-process queue — newest first. A missing dir just means an empty inbox.
 app.get("/api/recipes/photo-inbox", (_req, res) => {
@@ -1106,7 +1139,7 @@ function takePendingRecipe(token) {
   return Date.now() - held.at > PENDING_TTL_MS ? null : held;
 }
 
-app.post("/api/recipes/photo/recipe", async (req, res) => {
+app.post("/api/recipes/photo/recipe", heavyLimiter, async (req, res) => {
   // "Save it anyway" after a duplicate — redeem the read we already paid for.
   const pending = typeof req.body?.pending === "string" ? req.body.pending : "";
   if (pending) {
@@ -1127,7 +1160,7 @@ app.post("/api/recipes/photo/recipe", async (req, res) => {
   const notes = [];
   for (const raw of ids) {
     const id = String(raw ?? "");
-    if (!id || /[\\/]/.test(id) || id.includes("..")) return res.status(400).json({ error: "invalid id" });
+    if (!isSafeId(id)) return res.status(400).json({ error: "invalid id" });
     const sidecar = path.join(PHOTO_DIR, `${id}.json`);
     if (!existsSync(sidecar)) return res.status(404).json({ error: "photo not found" });
     try {

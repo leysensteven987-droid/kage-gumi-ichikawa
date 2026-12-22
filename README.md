@@ -187,6 +187,13 @@ Two behaviours worth knowing before writing a second client:
   API account at all. Converted photos stay on disk with `status:"done"` and `recipeId`
   on their sidecar, so they drop out of `/api/recipes/photo-inbox` but the recipe's
   `image` (which points at the first page) keeps working.
+- **Input limits** (`server/guard.mjs`). Every `:id` must be a plain slug (`[A-Za-z0-9._-]`,
+  no leading dot, no `..`, ≤ 200) or the route answers `400 { error: "invalid id" }`. Uploaded and
+  scanned images are checked by their magic bytes; a file whose bytes are not the JPG / PNG /
+  WEBP / HEIC its label claims is `400`. A malformed or oversized JSON body answers JSON
+  (`400` / `413`), never an HTML page. Per client IP (behind the tunnel: `CF-Connecting-IP`):
+  10 passphrase tries per 15 min, 300 writes per minute, 60 photo uploads and 20 heavy calls
+  (add-by-link, photo → recipe, scan) per 10 min — over it is `429` with `Retry-After`.
 
 ### Auth for a non-browser client
 
