@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { processUrl } from "../engine/enrich-recipes.mjs";
+import { assertPublicUrl } from "../engine/safe-fetch.mjs";
 import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
 import { scanShoppingList } from "../engine/scan-shopping-list.mjs";
 import { ocrShoppingList } from "../engine/ocr-shopping-list.mjs";
@@ -362,6 +363,7 @@ app.get("/api/recipes", (_req, res) => {
 // the corpus shape, and write data/recipes/<id>.json — the same pipeline the
 // `npm run enrich` engine uses, exposed so the app (phone included) can add a recipe
 // without the command line. Returns the normalized recipe so the UI can show it at once.
+const BLOCKED_LINK_MSG = "that link points to a private or local address — only public recipe pages can be added";
 app.post("/api/recipes/add", async (req, res) => {
   const url = typeof req.body?.url === "string" ? req.body.url.trim() : "";
   if (!url) return res.status(400).json({ error: "please provide a recipe URL" });
@@ -373,6 +375,16 @@ app.post("/api/recipes/add", async (req, res) => {
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return res.status(400).json({ error: "only http(s) links can be added" });
+  }
+  // SSRF guard (REL-04): a link to the box itself, the LAN, the tailnet or a metadata
+  // address is refused before anything is fetched or written. processUrl checks again
+  // and pins every hop (engine/safe-fetch.mjs); this early check just answers fast.
+  try {
+    await assertPublicUrl(parsed);
+  } catch (err) {
+    // Every refusal there is URL_BLOCKED; a name that doesn't resolve is most likely a typo.
+    const unknownSite = /does not resolve/.test(String(err?.message));
+    return res.status(400).json({ error: unknownSite ? "that site could not be found — please check the link" : BLOCKED_LINK_MSG });
   }
   // "Add it anyway" — the user has seen the collision and wants both cards.
   const force = req.body?.force === true;
@@ -429,6 +441,8 @@ app.post("/api/recipes/add", async (req, res) => {
     if (msg === "__timeout__") {
       return res.status(504).json({ error: "the page took too long to load — please try again" });
     }
+    // A redirect hop into a private address, caught mid-fetch.
+    if (err?.code === "URL_BLOCKED") return res.status(400).json({ error: BLOCKED_LINK_MSG });
     // No recipe markup, network/Datadome block, etc. — gentle human message; the
     // technical reason stays in the server log above.
     return res.status(422).json({ error: "no recipe found on that page" });

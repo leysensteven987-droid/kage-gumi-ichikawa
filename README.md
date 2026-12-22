@@ -119,7 +119,7 @@ web UI doesn't already use. All payloads are JSON.
 | Method | Path | Body / notes |
 | --- | --- | --- |
 | `GET` | `/api/recipes` | → `{ recipes, source, count }`; `source` is `corpus`, `seed` or `empty` |
-| `POST` | `/api/recipes/add` | `{ url }` — fetches + normalizes a schema.org recipe page. Slow (up to 55 s), `422` when the page has no recipe markup, `504` on timeout |
+| `POST` | `/api/recipes/add` | `{ url }` — fetches + normalizes a schema.org recipe page. Slow (up to 55 s), `422` when the page has no recipe markup, `504` on timeout. `400` for a link to a private / local address (loopback, LAN, tailnet, metadata) — SSRF guard in `engine/safe-fetch.mjs`, every redirect hop re-checked |
 | `POST` | `/api/recipes/:id/remove` | soft-remove — sets `keep:false`, never deletes |
 | `PUT` | `/api/recipes/:id` | partial patch of the editable fields; absent fields are left alone |
 | `PUT` | `/api/recipes/:id/ingredients` | `{ ingredients: [{name, qty, unit}] }`, max 100 rows |

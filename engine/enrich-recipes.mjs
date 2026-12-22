@@ -20,11 +20,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import { cleanText } from './lib-clean.mjs';
+import { safeFetchText, assertPublicUrl } from './safe-fetch.mjs';
 
 // Anchor data/ at the repo root regardless of cwd (one level up from this engine/ file's dir).
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
-const OUT_DIR = path.join(REPO_ROOT, 'data');
+// ICHIKAWA_DATA_DIR (the same switch the server honours) keeps a test run out of the real corpus.
+const OUT_DIR = process.env.ICHIKAWA_DATA_DIR ? path.resolve(process.env.ICHIKAWA_DATA_DIR) : path.join(REPO_ROOT, 'data');
 const RECIPES_DIR = path.join(OUT_DIR, 'recipes');
 const SESSION_FILE = path.join(OUT_DIR, '.hf-session.json');
 
@@ -350,17 +352,17 @@ function getBrowser() {
   return browserPromise;
 }
 
+// SSRF-guarded (engine/safe-fetch.mjs): public addresses only, pinned at connect time,
+// redirects re-checked, 15 s and 5 MB (decompressed) bounds.
 async function fetchViaPlainHttp(url) {
-  const res = await fetch(url, {
+  const { text } = await safeFetchText(url, {
     headers: {
       'User-Agent': BROWSER_UA,
       Accept: 'text/html,application/xhtml+xml',
       'Accept-Language': 'en-US,en;q=0.9',
     },
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const html = await res.text();
-  return extractJsonLdNodesFromHtml(html);
+  return extractJsonLdNodesFromHtml(text);
 }
 
 // Runs IN the page (via page.evaluate) — no closures over Node scope. Builds a
@@ -441,6 +443,29 @@ async function fetchViaBrowser(url) {
   const browser = await getBrowser();
   const storageState = fs.existsSync(SESSION_FILE) ? SESSION_FILE : undefined;
   const context = await browser.newContext({ userAgent: BROWSER_UA, storageState });
+  // SSRF guard for the browser path: every request the page makes (the page itself,
+  // scripts, XHR) is checked before it leaves. Playwright does not route the hops of
+  // a server redirect, so a redirect into a private address is caught on the
+  // 'request' event instead: the context is torn down and nothing is read from it.
+  let blocked = null;
+  await context.route('**/*', async (route) => {
+    const reqUrl = route.request().url();
+    if (!/^https?:/i.test(reqUrl)) return route.continue(); // data:, blob:
+    try {
+      await assertPublicUrl(reqUrl);
+      return route.continue();
+    } catch {
+      return route.abort('blockedbyclient');
+    }
+  });
+  const redirectChecks = [];
+  context.on('request', (req) => {
+    if (!req.redirectedFrom()) return;
+    redirectChecks.push(assertPublicUrl(req.url()).catch((err) => {
+      blocked = err;
+      context.close().catch(() => {});
+    }));
+  });
   try {
     const page = await context.newPage();
     try {
@@ -460,6 +485,7 @@ async function fetchViaBrowser(url) {
     } catch {
       // nothing showed up in time — read what's there anyway
     }
+    if (blocked) throw blocked;
     const scriptTexts = await page.$$eval('script[type="application/ld+json"]', (els) =>
       els.map((e) => e.textContent || '')
     );
@@ -472,18 +498,27 @@ async function fetchViaBrowser(url) {
         microdataNode = null;
       }
     }
+    // Nothing read from the page counts until every redirect hop has been cleared.
+    await Promise.all(redirectChecks);
+    if (blocked) throw blocked;
     return { nodes, microdataNode };
+  } catch (err) {
+    throw blocked || err;
   } finally {
-    await context.close();
+    await context.close().catch(() => {});
   }
 }
 
 export async function processUrl(url) {
+  // Refuse a private/local link before either fetch path touches it (code URL_BLOCKED).
+  await assertPublicUrl(url);
   let nodes = [];
   let via = 'fetch';
   try {
     nodes = await fetchViaPlainHttp(url);
   } catch (err) {
+    // A guard refusal (e.g. a redirect into the LAN) must not be retried in the browser.
+    if (err?.code === 'URL_BLOCKED') throw err;
     console.error(`[ichikawa] ${url} — plain fetch failed (${err.message}), trying browser fallback`);
   }
 
