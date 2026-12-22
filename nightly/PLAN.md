@@ -75,6 +75,7 @@ login with the sibling apps. Release-ready when all of these hold:
 
 ## Inbox
 
-- [ ] **INBOX-1** Major dependency upgrades, each its own change with a full app check: `vite` 5 → 8 + `@vitejs/plugin-react` 4 → 6 (clears the last 2 `npm audit` findings: esbuild/vite DEV-server only, nothing in the served build), `react`/`react-dom` 18 → 19, `express` 4 → 5 (async errors, path syntax), `@anthropic-ai/sdk` 0.113 → 1.x (photo→recipe + list scan call shape). `[hold]`
+- [x] **INBOX-1** Major dependency upgrades, each its own change with a full app check: `vite` 5 → 8 + `@vitejs/plugin-react` 4 → 6 (clears the last 2 `npm audit` findings: esbuild/vite DEV-server only, nothing in the served build), `react`/`react-dom` 18 → 19, `express` 4 → 5 (async errors, path syntax), `@anthropic-ai/sdk` 0.113 → 1.x (photo→recipe + list scan call shape). (done 2026-12-22, Steven's go)
+  - **22DEC26:** each its own commit, tests + a real-browser pass of every tab after each: vite 8.4 + plugin-react 6.4 (audit 0), react 19.3 (bundle 115 → 138 kB gz), express 5.3 (no code change), @anthropic-ai/sdk 1.24 (API version 2026-10-21, Bearer auth; request content checked unchanged with a stubbed fetch — no paid call made).
 - [ ] **INBOX-2** When `playwright` is bumped, check its chromium revision (`node_modules/playwright-core/browsers.json`) is installed under `%LOCALAPPDATA%\ms-playwright`, else the add-by-link browser fallback cannot launch (1.61 wanted 1228 while the box had 1223/1243/1260 — fixed 22DEC26 by moving to 1.66.1).
 

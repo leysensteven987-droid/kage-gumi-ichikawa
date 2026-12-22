@@ -1145,6 +1145,10 @@ app.post("/api/recipes/photo/recipe", heavyLimiter, async (req, res) => {
   return savePhotoRecipe(res, st, recipe, ids);
 });
 
+// An /api path no route above answered is a client bug or a probe — JSON, like every
+// other API answer, never Express' HTML 404 page.
+app.use("/api", (_req, res) => res.status(404).json({ error: "not found" }));
+
 // Serve the built UI. Static assets first, then SPA fallback to index.html for any
 // non-/api route so client-side routing / deep links resolve.
 app.use(express.static(DIST_DIR));

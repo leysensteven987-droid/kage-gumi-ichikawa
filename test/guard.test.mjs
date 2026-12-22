@@ -87,6 +87,12 @@ test("routes: refusals for bad ids, fake images, bad JSON and floods", async () 
     const scan = await j("POST", "/api/quicklist/scan", { dataUrl: `data:image/webp;base64,${TEXT.toString("base64")}` });
     assert.equal(scan.status, 400);
 
+    // an unknown API path answers JSON 404; a deep link still gets the app
+    const nope = await j("GET", "/api/no-such-thing");
+    assert.equal(nope.status, 404);
+    assert.deepEqual(nope.data, { error: "not found" });
+    assert.match((await fetch(`${srv.base}/recipes/some/deep/link`)).headers.get("content-type"), /text\/html/);
+
     // malformed / non-object JSON answers JSON, never an HTML error page
     const bad = await fetch(`${srv.base}/api/pantry`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: "{nope" });
     assert.equal(bad.status, 400);
