@@ -69,7 +69,8 @@ test("quick list round-trips; checked keys are bounded; scan refuses without a k
   assert.ok(existsSync(path.join(srv.dir, "quicklist.json")));
   assert.equal((await j("PUT", "/api/quicklist", {})).status, 400);
   assert.equal((await j("PUT", "/api/quicklist", { items: "x" })).status, 400);
-  // scanning needs Claude — with no key it must refuse (and never call out)
+  // scanning: no Claude key AND free OCR off (the boot sets ICHIKAWA_OCR=off so no
+  // test reaches the network for traineddata) → 503; a malformed body → 400.
   assert.equal((await j("POST", "/api/quicklist/scan", { dataUrl: PNG })).status, 503);
   assert.equal((await j("POST", "/api/quicklist/scan", { dataUrl: "nope" })).status, 400);
 });

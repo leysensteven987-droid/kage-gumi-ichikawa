@@ -134,7 +134,7 @@ web UI doesn't already use. All payloads are JSON.
 | `PUT` | `/api/shopping` | `{ items: [...] }` — replaces the whole list, max 400 rows. `qty` is a number > 0 or `null` ("just grab some"); a blank/bad amount degrades to `null`, never drops the line |
 | `GET` | `/api/quicklist` | → `{ items, checked, count }` — the one-off "quick" list (`[{name, unit, qty}]` + ticked line keys), independent of the plan and pantry |
 | `PUT` | `/api/quicklist` | `{ items: [...], checked: [...] }` — replaces the whole quick list, max 400 rows; `checked` is a bounded list of `lineKey()` strings |
-| `POST` | `/api/quicklist/scan` | `{ dataUrl }` — base64 JPG/PNG/WEBP, max 15 MB. Reads one photographed list with Claude (vision) → `{ items: [{name, unit, qty}] }`; nothing is stored. Costs money; `503` without a key, `415` for HEIC, `422` when it isn't a list |
+| `POST` | `/api/quicklist/scan` | `{ dataUrl }` — base64 JPG/PNG/WEBP, max 15 MB. Reads one photographed list → `{ text }` (one item per line). Uses Claude vision when `ANTHROPIC_API_KEY` is set, else the free local tesseract.js (Dutch + English) — no API account needed. Nothing is stored. `415` for HEIC, `422` when it isn't a list; `ICHIKAWA_OCR=off` disables the free backend |
 | `GET` | `/api/plan` | → the week plan document (see below) + `updated` |
 | `PUT` | `/api/plan` | the whole plan document; sanitized through `src/lib/plan.js` `sanitizePlanDoc` (7 slots per week, servings 1–24, weeks older than 35 days dropped) |
 | `GET` | `/api/history` | → `{ items }`, what was cooked, newest first: `[{id, recipeId, title, date, servings}]` |
@@ -181,12 +181,12 @@ Two behaviours worth knowing before writing a second client:
 - **Photos cost money exactly once, on request.** Uploading a photo is dumb storage.
   `POST /api/recipes/photo/recipe` is the one route that sends the images to Claude
   (`claude-opus-5`, vision — see `engine/photo-to-recipe.mjs`) and writes the result to
-  `data/recipes/<id>.json`. `POST /api/quicklist/scan` is the same idea for a shopping
-  list: it reads one image, returns the items, and stores nothing. Both need
-  `ANTHROPIC_API_KEY` in `.env`; without one the rest of the app is unaffected. Converted
-  photos stay on disk with `status:"done"` and `recipeId` on their sidecar, so they drop
-  out of `/api/recipes/photo-inbox` but the recipe's `image` (which points at the first
-  page) keeps working.
+  `data/recipes/<id>.json`. `POST /api/quicklist/scan` reads a shopping list the same
+  way when `ANTHROPIC_API_KEY` is present, and otherwise falls back to the free local
+  tesseract.js OCR (`engine/ocr-shopping-list.mjs`) — so scanning a list works with no
+  API account at all. Converted photos stay on disk with `status:"done"` and `recipeId`
+  on their sidecar, so they drop out of `/api/recipes/photo-inbox` but the recipe's
+  `image` (which points at the first page) keeps working.
 
 ### Auth for a non-browser client
 

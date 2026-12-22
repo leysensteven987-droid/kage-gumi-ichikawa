@@ -19,6 +19,7 @@ import path from "node:path";
 import { processUrl } from "../engine/enrich-recipes.mjs";
 import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
 import { scanShoppingList } from "../engine/scan-shopping-list.mjs";
+import { ocrShoppingList } from "../engine/ocr-shopping-list.mjs";
 import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
@@ -701,19 +702,32 @@ app.put("/api/quicklist", (req, res) => {
   }
 });
 
-// Scan a list screenshot → parsed items. THE one-shot OCR route: it sends the
-// image to Claude (vision) and returns [{ name, unit, qty|null }] without storing
-// anything — the client shows them for review and PUTs what the user keeps.
-// Human sentences for the extractor's sentinels (see scan-shopping-list.mjs).
+// Scan a list screenshot → reviewable text. One OCR route, two backends: Claude
+// (vision, structured) when a key is configured, else the free local tesseract.js
+// (engine/ocr-shopping-list.mjs) so scanning works with no API account at all.
+// Returns { text } (one item per line); the client shows it for review and PUTs
+// what the user keeps. ICHIKAWA_OCR=off disables the free backend (the test suite
+// sets it, so no test ever reaches the network for traineddata).
 const SCAN_ERRORS = {
-  __no_key__: [503, "no Claude key is configured on this server — set ANTHROPIC_API_KEY in .env"],
+  __no_key__: [503, "no OCR is configured on this server — set ANTHROPIC_API_KEY in .env"],
   __unreadable__: [415, "I cannot read HEIC photos — please retake or save the image as JPG/PNG"],
   __not_list__: [422, "I could not find a shopping list on that image"],
   __refused__: [422, "I could not read that image"],
   __truncated__: [422, "that list is too long to read in one go"],
   __empty__: [422, "I could not find a shopping list on that image"],
+  __ocr_down__: [503, "the OCR engine could not start — please try again"],
   __timeout__: [504, "reading the image took too long — please try again"],
 };
+const FREE_OCR_OFF = process.env.ICHIKAWA_OCR === "off";
+
+// Structured Claude items → one text line each, so both backends feed the same
+// review step (the client re-parses the lines with the same parser as bulk add).
+function itemsToText(items) {
+  return (items || [])
+    .map((it) => [it.qty != null ? String(it.qty) : "", it.unit || "", it.name].filter(Boolean).join(" ").trim())
+    .filter(Boolean)
+    .join("\n");
+}
 
 app.post(SCAN_PATH, express.json({ limit: "25mb" }), async (req, res) => {
   const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl : "";
@@ -733,14 +747,22 @@ app.post(SCAN_PATH, express.json({ limit: "25mb" }), async (req, res) => {
   if (buf.length > MAX_PHOTO_BYTES) {
     return res.status(413).json({ error: "that photo is too large (max 15 MB) — please shrink it" });
   }
-  if (!hasCredentials()) return res.status(503).json({ error: SCAN_ERRORS.__no_key__[1] });
 
   try {
-    const items = await Promise.race([
-      scanShoppingList({ base64: buf.toString("base64"), mime }),
-      new Promise((_, reject) => setTimeout(() => reject(new Error("__timeout__")), 60000)),
-    ]);
-    return res.json({ ok: true, items });
+    let text;
+    if (hasCredentials()) {
+      const items = await Promise.race([
+        scanShoppingList({ base64: buf.toString("base64"), mime }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("__timeout__")), 60000)),
+      ]);
+      text = itemsToText(items);
+    } else if (FREE_OCR_OFF) {
+      return res.status(503).json({ error: SCAN_ERRORS.__no_key__[1] });
+    } else {
+      text = await ocrShoppingList(buf, mime);
+    }
+    if (!text.trim()) throw new Error("__empty__");
+    return res.json({ ok: true, text });
   } catch (err) {
     const known = SCAN_ERRORS[err?.message];
     if (known) return res.status(known[0]).json({ error: known[1] });

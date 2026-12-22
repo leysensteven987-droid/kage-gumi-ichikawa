@@ -1477,11 +1477,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           body: JSON.stringify({ dataUrl: fr.result }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !Array.isArray(data.items)) throw new Error(data.error || "reading the image did not work");
-        const text = data.items
-          .map(it => [it.qty != null ? String(it.qty) : "", it.unit || "", it.name].filter(Boolean).join(" ").trim())
-          .join("\n");
-        setScanText(text);
+        if (!res.ok || typeof data.text !== "string") throw new Error(data.error || "reading the image did not work");
+        setScanText(data.text);
       } catch (e) {
         setScanErr(e?.message || "reading the image did not work");
       } finally {

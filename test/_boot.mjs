@@ -13,7 +13,7 @@ export async function boot(extraEnv = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), "ichikawa-test-"));
   const proc = spawn(process.execPath, [path.join(ROOT, "server", "index.js")], {
     env: { ...process.env, ICHIKAWA_DATA_DIR: dir, ICHIKAWA_PORT: "0", LOCK_PASSPHRASE: "",
-      LOCK_SESSION_SECRET: "", ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ...extraEnv },
+      LOCK_SESSION_SECRET: "", ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ICHIKAWA_OCR: "off", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const base = await new Promise((resolve, reject) => {
