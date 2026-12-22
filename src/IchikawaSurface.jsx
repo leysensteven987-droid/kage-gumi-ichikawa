@@ -416,6 +416,7 @@ const LS = {
   deskSide: "kg-ich-desk-side", // desktop-only: which job the side panel shows
   pantry:   "kg-ich-pantry",    // offline mirror of the server's pantry.json
   shopping: "kg-ich-shopping",  // offline mirror of the server's shopping.json
+  quicklist:"kg-ich-quicklist", // offline mirror of the server's quicklist.json (one-off list)
   regulars: "kg-ich-regulars",  // offline mirror of the server's regulars.json
   cooked:   "kg-ich-cooked",    // week slots already drawn down from the pantry
   shopSpan: "kg-ich-shop-span", // which days the shop list covers (window / this / next / both)
@@ -437,7 +438,7 @@ const MODES = [
   { id: "plan",   icon: "plan",   label: "Plan" },
   { id: "lib",    icon: "book",   label: "Recipes" },
   { id: "shop",   icon: "basket", label: "Shop" },
-  { id: "pantry", icon: "jar",    label: "Pantry" },
+  { id: "quick",  icon: "cart",   label: "Quick" },
 ];
 
 // Grocery-line identity: normalized name + canonical unit (src/lib/shopping.js),
@@ -1132,6 +1133,51 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     hideLine(it.key || shopKey(it.name, it.unit));
   }, [removeManualLine, hideLine]);
 
+  // ── Quick list — the one-off, not-from-the-plan list (one active at a time) ─
+  // Same server-owned + localStorage-mirror pattern as the extras, but the whole
+  // document is { items, checked } so the list and its ticks travel together and
+  // nothing here talks to the pantry or the plan. Cleared at the end of the trip.
+  const [quicklist, setQuicklist] = useState(() => {
+    const v = lsRead(LS.quicklist, null);
+    return v && Array.isArray(v.items) ? { items: v.items, checked: Array.isArray(v.checked) ? v.checked : [] } : { items: [], checked: [] };
+  });
+  const [quickErr, setQuickErr] = useState(null);
+  const quickRef = useRef(quicklist);
+  const loadQuicklist = useCallback(() => {
+    return API_GET("/api/quicklist")
+      .then(d => {
+        const doc = { items: Array.isArray(d?.items) ? d.items : [], checked: Array.isArray(d?.checked) ? d.checked : [] };
+        quickRef.current = doc; setQuicklist(doc); lsWrite(LS.quicklist, doc);
+      })
+      .catch(() => {}); // offline: keep the mirror we booted with
+  }, []);
+  const saveQuicklist = useCallback(upd => {
+    const next = typeof upd === "function" ? upd(quickRef.current) : upd;
+    quickRef.current = next;
+    setQuicklist(next);
+    lsWrite(LS.quicklist, next);
+    fetch("/api/quicklist", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(next),
+    })
+      .then(r => { if (!r.ok) throw new Error(String(r.status)); setQuickErr(null); })
+      .catch(() => {
+        setQuickErr("Quick list saved on this phone — the server didn't answer.");
+        setTimeout(() => setQuickErr(null), 3500);
+      });
+    return next;
+  }, []);
+  // Add-by-hand / scan review UI state. scanText holds the OCR lines as free text
+  // for the user to review and edit before they are parsed and merged.
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanErr, setScanErr] = useState(null);
+  const [scanText, setScanText] = useState(null);
+  const [quickClearArmed, setQuickClearArmed] = useState(false);
+  const quickClearTimer = useRef(null);
+  const quickFileRef = useRef(null);
+
   // ── Regulars — the standing list (src/lib/regulars.js, RegularsSheet.jsx).
   // Same server-owned + localStorage-mirror pattern as the extras above.
   const [regulars, setRegulars] = useState(() => {
@@ -1171,20 +1217,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [syncing, setSyncing] = useState(false);
   const syncAll = useCallback(() => {
     setSyncing(true);
-    return Promise.allSettled([pullPlan(), loadPantry(), loadShopping(), loadRegulars(), loadHistory()])
+    return Promise.allSettled([pullPlan(), loadPantry(), loadShopping(), loadQuicklist(), loadRegulars(), loadHistory()])
       .finally(() => setSyncing(false));
-  }, [pullPlan, loadPantry, loadShopping, loadRegulars, loadHistory]);
+  }, [pullPlan, loadPantry, loadShopping, loadQuicklist, loadRegulars, loadHistory]);
   useEffect(() => {
     syncAll();
     const onVis = () => { if (document.visibilityState === "visible") syncAll(); };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
   }, [syncAll]);
-  // Auto-sync while the Shop tab is open — the partner's ticks arrive on their
-  // own. Visibility-guarded, and skipped outside shop mode so it never burns
-  // battery while you cook or read.
+  // Auto-sync while the Shop or Quick tab is open — the partner's ticks arrive on
+  // their own. Visibility-guarded, and skipped outside those modes so it never
+  // burns battery while you cook or read.
   useEffect(() => {
-    if (mode !== "shop") return undefined;
+    if (mode !== "shop" && mode !== "quick") return undefined;
     const t = setInterval(() => {
       if (document.visibilityState === "visible") syncAll();
     }, 4000);
@@ -1203,7 +1249,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   }, []);
   // Which job the desk's right panel shows (shop | cook) — persisted under its
   // OWN key so the phone's persisted `mode` is never disturbed by desktop use.
-  const [deskSide, setDeskSide] = useState(() => (lsRead(LS.deskSide, "shop") === "cook" ? "cook" : "shop"));
+  const [deskSide, setDeskSide] = useState(() => {
+    const v = lsRead(LS.deskSide, "shop");
+    return v === "cook" ? "cook" : v === "quick" ? "quick" : "shop";
+  });
   useEffect(() => { lsWrite(LS.deskSide, deskSide); }, [deskSide]);
   // Phone status bar matches what's under it (Raiden's move): the matcha band on the phone's
   // Plan screen, the cream ground everywhere else. Embedded in KG the page isn't ours — leave it.
@@ -1383,6 +1432,82 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     setAddTone(tone);
     setTimeout(() => setAddNote(n => (n === msg ? null : n)), ms);
   }, []);
+
+  // ── Quick list — the derived bits (routes aisle-by-aisle like the week list,
+  //    but skips the pantry: a quick list is "go get these", full stop) ────────
+  const quickItems = useMemo(() => quicklist.items || [], [quicklist]);
+  const quickChecked = useMemo(() => new Set(quicklist.checked || []), [quicklist]);
+  const quickRoute = useMemo(() => buildRoute(quickItems, store, aislePins, aisleOrder), [quickItems, store, aislePins, aisleOrder]);
+  const toggleQuick = useCallback(key => {
+    saveQuicklist(cur => {
+      const next = new Set(cur.checked || []);
+      next.has(key) ? next.delete(key) : next.add(key);
+      return { ...cur, checked: [...next] };
+    });
+  }, [saveQuicklist]);
+  const addQuick = useCallback(lines => {
+    if (!lines.length) return;
+    saveQuicklist(cur => ({ ...cur, items: lines.reduce((acc, l) => addShoppingLine(acc, l), cur.items || []) }));
+    flash(lines.length === 1 ? `${lines[0].name} added` : `${lines.length} items added`, 2000);
+  }, [saveQuicklist, flash]);
+  const removeQuickLine = useCallback((name, unit) => {
+    const k = shopKey(name, unit);
+    saveQuicklist(cur => ({
+      items: removeShoppingLine(cur.items || [], name, unit),
+      checked: (cur.checked || []).filter(x => x !== k),
+    }));
+  }, [saveQuicklist]);
+  const clearQuick = useCallback(() => {
+    saveQuicklist(() => ({ items: [], checked: [] }));
+    setQuickClearArmed(false);
+    flash("Quick list cleared", 2000);
+  }, [saveQuicklist, flash]);
+  // Scan a screenshot → OCR lines → free text for review. The text is parsed
+  // again by the same parser as bulk add, so the user edits it like any pasted list.
+  const handleScanFile = useCallback(file => {
+    if (!file || scanBusy) return;
+    setScanBusy(true);
+    setScanErr(null);
+    const fr = new FileReader();
+    fr.onerror = () => { setScanBusy(false); setScanErr("The photo could not be read."); };
+    fr.onload = async () => {
+      try {
+        const res = await fetch("/api/quicklist/scan", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dataUrl: fr.result }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !Array.isArray(data.items)) throw new Error(data.error || "reading the image did not work");
+        const text = data.items
+          .map(it => [it.qty != null ? String(it.qty) : "", it.unit || "", it.name].filter(Boolean).join(" ").trim())
+          .join("\n");
+        setScanText(text);
+      } catch (e) {
+        setScanErr(e?.message || "reading the image did not work");
+      } finally {
+        setScanBusy(false);
+      }
+    };
+    fr.readAsDataURL(file);
+  }, [scanBusy]);
+  const confirmScan = useCallback(() => {
+    const lines = parseBulkList(scanText);
+    if (lines.length) addQuick(lines);
+    setScanText(null);
+  }, [scanText, addQuick]);
+  // Share the open part of the quick list as plain text, like the week list.
+  const shareQuick = useCallback(async () => {
+    const text = shareText(quickRoute.stops, "Quick list", it => quickChecked.has(keyOf(it)));
+    try {
+      if (navigator.share) { await navigator.share({ title: "Quick list", text }); return; }
+      await navigator.clipboard.writeText(text);
+      flash("List copied — paste it anywhere.");
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      try { await navigator.clipboard.writeText(text); flash("List copied — paste it anywhere."); }
+      catch { flash("Couldn't share the list.", 3000, "error"); }
+    }
+  }, [quickRoute, quickChecked, flash]);
 
   // Put a dish on a day of the viewed week. `day` null = the next free day
   // (from today onward on this week, else from Monday). Replaces what was there.
@@ -1854,8 +1979,11 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Add straight into one aisle (the + on an aisle card): same parser as bulk
   // add, and every name is pinned to that aisle.
   const [aisleAdd, setAisleAdd] = useState(null); // zone id with its add row open
-  // Leaving Shop folds its add rows away, so coming back never lands with a field focused (13DEC26).
-  useEffect(() => { if (mode !== "shop") { setShopAddOpen(false); setAisleAdd(null); } }, [mode]);
+  // Leaving Shop/Quick folds their add rows away, so coming back never lands with a field focused (13DEC26).
+  useEffect(() => {
+    if (mode !== "shop") { setShopAddOpen(false); setAisleAdd(null); }
+    if (mode !== "quick") setQuickAddOpen(false);
+  }, [mode]);
   // The shop view has two moods: "Checking" (just the list to tick, done aisles
   // fold away) and "Full" (add, trail, floorplan, put-away). Session-only.
   const [checking, setChecking] = useState(false);
@@ -2130,7 +2258,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   //   plan   → plan a recipe on the first free day (opens the library picking)
   //   recipes→ add a recipe
   //   shop   → add something to the list
-  //   pantry → add an item to the pantry
+  //   quick  → add something to the quick list
   function handleFab() {
     if (mode === "plan") {
       const from = weekOffset === 0 ? thisWk.todayIdx : 0;
@@ -2142,9 +2270,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     } else if (mode === "shop") {
       if (checking) setChecking(false); // adding happens in the Full view
       setShopAddOpen(true);
-    } else if (mode === "pantry") {
-      pantryAddRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-      setTimeout(() => pantryAddRef.current?.focus({ preventScroll: true }), 260);
+    } else if (mode === "quick") {
+      setQuickAddOpen(true);
     }
   }
 
@@ -2609,13 +2736,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   function renderHeadButtons() {
     return (
       <>
-        {/* phone: Pantry is a tab, so no jar up here (13DEC26); the desk has no pantry tab and keeps it */}
-        {wide && <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
+        {/* Pantry is no longer a tab (the Quick list took its slot), so the jar
+            lives up here on both phone and desk. */}
+        <button className="kg-ich-btn" onClick={() => setShowPantry(true)} aria-label="Open your pantry" title="Your pantry"
           style={{ height: 38, borderRadius: R_PILL, background: "#fff", border: "none", padding: "0 11px",
             color: MATCHA_DP, fontSize: 13, fontWeight: 800, lineHeight: 1, boxShadow: SHADOW_SOFT, whiteSpace: "nowrap",
             display: "inline-flex", alignItems: "center", gap: 5 }}>
           <Icon name="jar" size={19} stroke={2} />{pantry.length ? pantry.length : ""}
-        </button>}
+        </button>
         {onExit && (
           <button className="kg-ich-btn" onClick={onExit} aria-label="back to Kage-gumi" title="Back to Kage-gumi"
             style={{ width: 38, height: 38, borderRadius: "50%", background: "#fff", border: "none",
@@ -2854,6 +2982,144 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             </div>
             <Paw size={26} color={ACCENT_DP} className="kg-ich-stamp" style={{ marginLeft: "auto", flexShrink: 0 }} />
           </div>
+        )}
+      </div>
+    );
+  }
+
+  // ── Quick list — the one-off, not-from-the-plan list. Same aisle-ordered
+  //    checklist shape as the week list, minus the pantry/plan hooks: items you
+  //    typed or scanned, tick them off, clear at the end of the trip. ────────
+  function renderQuick() {
+    const total = quickItems.length;
+    const done = quickItems.filter(it => quickChecked.has(keyOf(it))).length;
+    const parsedScan = scanText != null ? parseBulkList(scanText) : [];
+    return (
+      <div style={PANE}>
+        <SecTag k="cart" label="Quick list" right={total ? `${done} / ${total} IN THE CART` : "ONE-OFF TRIP"} />
+        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
+            <ShopAddForm onAdd={line => addQuick([line])} onAddMany={addQuick}
+              open={quickAddOpen} onOpenChange={setQuickAddOpen} />
+          </div>
+          <label className="kg-ich-btn" aria-label="Scan a list from a photo" title="Scan a list from a photo"
+            style={{ position: "relative", background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
+              color: ACCENT_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap",
+              display: "inline-flex", alignItems: "center", gap: 6, cursor: scanBusy ? "not-allowed" : "pointer", opacity: scanBusy ? .6 : 1 }}>
+            <Icon name="camera" size={16} stroke={2} />{scanBusy ? "Reading…" : "Scan a list"}
+            <input ref={quickFileRef} type="file" accept="image/*" disabled={scanBusy}
+              onChange={e => { const f = e.target.files && e.target.files[0]; if (f) handleScanFile(f); e.target.value = ""; }}
+              style={{ position: "absolute", width: 1, height: 1, opacity: 0, pointerEvents: "none" }} />
+          </label>
+        </div>
+
+        {scanErr && (
+          <div role="alert" style={{ background: "#FFECEF", color: AZUKI, fontSize: 13, fontWeight: 700,
+            borderRadius: R_MD, padding: "10px 13px", lineHeight: 1.5, marginBottom: 12 }}>
+            <I n="alert" />{scanErr}
+          </div>
+        )}
+
+        {scanText != null && (
+          <div style={{ background: CARD, borderRadius: R_LG, padding: 12, boxShadow: SHADOW_SOFT, marginBottom: 14 }}>
+            <SecTag onCard k="camera" label="Scanned list — check before adding" />
+            <textarea value={scanText} onChange={e => setScanText(e.target.value)} rows={6}
+              aria-label="Scanned items, one per line"
+              style={{ width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`,
+                background: "#fff", color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px",
+                resize: "vertical", lineHeight: 1.5 }} />
+            <div style={{ fontSize: 12, color: INK_SOFT, margin: "6px 2px 0", lineHeight: 1.5 }}>
+              {parsedScan.length
+                ? `${parsedScan.length} ${parsedScan.length === 1 ? "item" : "items"} — fix any spelling the scan got wrong, then add.`
+                : "An amount at the start is read (500 g, 2, ½ l); no amount = grab some."}
+            </div>
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <button type="button" className="kg-ich-btn" disabled={!parsedScan.length} onClick={confirmScan}
+                style={{ flex: 1, background: parsedScan.length ? MATCHA_DP : "#DFD3C8", border: "none", borderRadius: R_PILL,
+                  color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
+                <I n="plus" />{parsedScan.length > 1 ? `Add ${parsedScan.length} to the list` : "Add to the list"}
+              </button>
+              <button type="button" className="kg-ich-btn" onClick={() => setScanText(null)}
+                style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
+                  fontSize: 13.5, fontWeight: 800, minHeight: 48, padding: "12px 18px" }}>
+                Discard
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!loaded ? loadingCard : total === 0 ? (
+          <div style={{ background: CARD, borderRadius: R_LG, padding: "36px 20px", boxShadow: SHADOW_SOFT,
+            display: "flex", flexDirection: "column", alignItems: "center", gap: 12, textAlign: "center", color: INK_SOFT }}>
+            <Mascot type="cat" size={72} />
+            <span style={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.6, maxWidth: "34ch" }}>
+              Nothing on the quick list yet. Add something by hand, or scan a list from a photo.
+            </span>
+          </div>
+        ) : (
+          <>
+            <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 12px", boxShadow: SHADOW_SOFT }}>
+              {quickRoute.stops.map((s, i) => {
+                const zoneDone = s.items.every(it => quickChecked.has(keyOf(it)));
+                return (
+                  <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14,
+                    padding: "10px 13px", marginBottom: 10, background: "#FFFCF8" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15 }}>
+                      <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: zoneDone ? MATCHA_DP : ACCENT, color: "#fff",
+                        fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center",
+                        boxShadow: "0 2px 6px rgba(116,190,137,.5)" }}>{i + 1}</span>
+                      <span style={{ color: zoneDone ? MATCHA_DP : INK, minWidth: 0 }}><I n={zoneIcon(s.zone)} />{s.zone.label}</span>
+                    </div>
+                    {s.items.map((it, j) => {
+                      const key = keyOf(it);
+                      const on = quickChecked.has(key);
+                      return (
+                        <SwipeDelete key={`${key}_${j}`} onDelete={() => removeQuickLine(it.name, it.unit)} bg="#FFFCF8"
+                          ariaLabel={`Remove ${it.name} from the quick list`}>
+                          <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
+                            style={{ marginTop: j === 0 ? 8 : 4 }}>
+                            <input type="checkbox" checked={on} onChange={() => toggleQuick(key)} />
+                            <span className="kg-ich-gnm">{it.name}</span>
+                            {it.qty ? (
+                              <span style={{ fontSize: 13.5, fontWeight: 800, color: ACCENT_DP, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
+                                {fmtAmount(it.qty, it.unit)}
+                              </span>
+                            ) : null}
+                          </label>
+                        </SwipeDelete>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10,
+                marginTop: 14, paddingTop: 12, borderTop: `1px solid ${LINE}` }}>
+                <span style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.18em", color: INK_SOFT }}>
+                  QUICK LIST · {total} {total === 1 ? "ITEM" : "ITEMS"}
+                </span>
+                <span style={{ fontSize: 14, fontWeight: 800, color: INK, fontVariantNumeric: "tabular-nums" }}>{done} / {total}</span>
+              </div>
+            </section>
+            <div style={{ display: "flex", gap: 8, marginTop: 12, flexWrap: "wrap" }}>
+              <button className="kg-ich-btn" onClick={shareQuick}
+                style={{ flex: 1, background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
+                  fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px" }}>
+                <I n="share" />Share
+              </button>
+              <button className="kg-ich-btn" onClick={() => {
+                  if (quickClearArmed) clearQuick();
+                  else {
+                    setQuickClearArmed(true);
+                    clearTimeout(quickClearTimer.current);
+                    quickClearTimer.current = setTimeout(() => setQuickClearArmed(false), 3000);
+                  }
+                }}
+                style={{ flex: 1, background: quickClearArmed ? AZUKI : "#fff", border: `2px solid ${quickClearArmed ? AZUKI : LINE}`,
+                  borderRadius: R_PILL, color: quickClearArmed ? "#fff" : INK_SOFT, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px" }}>
+                <I n="trash" />{quickClearArmed ? "Tap again to clear" : "Clear"}
+              </button>
+            </div>
+          </>
         )}
       </div>
     );
@@ -3301,14 +3567,14 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     plan: plannedCount ? `${plannedCount}/${DAYS}` : "",
     lib: loaded ? String(recipes.length) : "",
     shop: toBuy.length ? (shopLeft > 0 ? `${shopLeft} left` : "all done") : (covered.length ? "covered" : ""),
-    pantry: pantry.length ? String(pantry.length) : "",
+    quick: quickItems.length ? String(quickItems.length) : "",
   };
   // What the center + does in each mode — it always answers the mode you are in.
   const FAB_HINT = {
     plan:   "Plan a recipe on a day",
     lib:    "Add a recipe",
     shop:   "Add something to the list",
-    pantry: "Add an item to the pantry",
+    quick:  "Add something to the quick list",
   };
 
   return (
@@ -3473,6 +3739,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <div style={{ position: "sticky", top: 0, zIndex: 3, display: "flex", gap: 8,
               padding: "12px 16px 10px", background: G_BG, borderBottom: `1px solid ${G_LINE}` }}>
               {[{ id: "shop", icon: "basket", label: "Shop", key: "S", badge: navBadge.shop },
+                { id: "quick", icon: "cart", label: "Quick", key: "Q", badge: navBadge.quick },
                 { id: "cook", icon: "pot", label: "Cook", key: "K", badge: heroT ? `${heroT.total}′` : "" }].map(t => {
                 const on = deskSide === t.id;
                 return (
@@ -3487,7 +3754,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 );
               })}
             </div>
-            {deskSide === "cook" ? renderKook() : renderShop()}
+            {deskSide === "cook" ? renderKook() : deskSide === "quick" ? renderQuick() : renderShop()}
           </aside>
         </div>
       ) : (
@@ -3497,7 +3764,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           {mode === "plan" ? <>{renderBand({ buttons: true })}{renderPlan()}</>
             : mode === "lib" ? <div style={PANE}>{renderLibrary()}</div>
             : mode === "shop" ? renderShop()
-            : mode === "pantry" ? renderPantry()
+            : mode === "quick" ? renderQuick()
             : renderKook()}
         </div>
       )}

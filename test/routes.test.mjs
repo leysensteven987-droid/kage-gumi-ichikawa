@@ -56,6 +56,24 @@ test("shopping extras round-trip; a bad amount degrades to null, never drops the
   assert.equal((await j("PUT", "/api/shopping", {})).status, 400);
 });
 
+test("quick list round-trips; checked keys are bounded; scan refuses without a key", async () => {
+  const put = await j("PUT", "/api/quicklist", {
+    items: [{ name: "Kipfilet", unit: "stuk", qty: 2 }, { name: "Wijn", qty: "veel" }],
+    checked: ["kipfilet__stuk", "   ", "a".repeat(200)],
+  });
+  assert.equal(put.status, 200);
+  const got = (await j("GET", "/api/quicklist")).data;
+  assert.equal(got.count, 2);
+  assert.equal(got.items.find((i) => i.name === "Wijn").qty, null);
+  assert.equal(got.checked.length, 1); // blank + over-long keys dropped
+  assert.ok(existsSync(path.join(srv.dir, "quicklist.json")));
+  assert.equal((await j("PUT", "/api/quicklist", {})).status, 400);
+  assert.equal((await j("PUT", "/api/quicklist", { items: "x" })).status, 400);
+  // scanning needs Claude — with no key it must refuse (and never call out)
+  assert.equal((await j("POST", "/api/quicklist/scan", { dataUrl: PNG })).status, 503);
+  assert.equal((await j("POST", "/api/quicklist/scan", { dataUrl: "nope" })).status, 400);
+});
+
 test("photo inbox: store, list, read bytes, delete; refusals", async () => {
   const up = await j("POST", "/api/recipes/photo", { dataUrl: PNG, note: "test" });
   assert.equal(up.status, 200);

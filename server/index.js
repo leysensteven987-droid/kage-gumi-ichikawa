@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { processUrl } from "../engine/enrich-recipes.mjs";
 import { photosToRecipe, hasCredentials } from "../engine/photo-to-recipe.mjs";
+import { scanShoppingList } from "../engine/scan-shopping-list.mjs";
 import lock from "./lock.mjs";
 import httpsOnly from "./https-only.mjs";
 import { sanitizePlanDoc } from "../src/lib/plan.js";
@@ -347,8 +348,9 @@ app.use(lock); // FIRST gate — everything below is behind it, including static
 // upload, which brings its own 25mb parser. The global parser has to step aside
 // for that one path, or it would 413 a phone photo before the route ever runs.
 const PHOTO_UPLOAD_PATH = "/api/recipes/photo";
+const SCAN_PATH = "/api/quicklist/scan"; // one-shot OCR of a list screenshot (25mb parser, no storage)
 const jsonSmall = express.json();
-app.use((req, res, next) => (req.path === PHOTO_UPLOAD_PATH ? next() : jsonSmall(req, res, next)));
+app.use((req, res, next) => ((req.path === PHOTO_UPLOAD_PATH || req.path === SCAN_PATH) ? next() : jsonSmall(req, res, next)));
 
 app.get("/api/recipes", (_req, res) => {
   const { recipes, source } = loadIchikawaRecipes();
@@ -649,6 +651,104 @@ app.put("/api/shopping", (req, res) => {
   }
 });
 
+// ─── Quick list — the one-off, not-from-the-plan shopping list ───────────────
+// One active list at a time: data/quicklist.json = { items, checked }. `items`
+// reuse the shopping-extras shape/sanitizer (an amount-less line is "just grab
+// some"), `checked` is a bounded list of line keys the client computes (src/lib/
+// shopping.js lineKey) so ticks survive across devices the same way they do for
+// the week list. Nothing here talks to the pantry or the plan — a quick list is
+// a standalone trip.
+const QUICKLIST_FILE = path.join(DATA_DIR, "quicklist.json");
+const MAX_QUICK = 400;
+
+function sanitizeQuicklist(input) {
+  const d = input && typeof input === "object" && !Array.isArray(input) ? input : null;
+  if (!d) return null;
+  const items = sanitizeShopping(d.items);
+  if (!items) return null;
+  const checked = [];
+  if (Array.isArray(d.checked)) {
+    for (const k of d.checked) {
+      if (typeof k === "string" && k.trim() && k.length <= 120 && !checked.includes(k)) checked.push(k.trim());
+      if (checked.length >= MAX_QUICK) break;
+    }
+  }
+  return { items, checked };
+}
+
+function readQuicklist() {
+  try {
+    const raw = JSON.parse(readFileSync(QUICKLIST_FILE, "utf8"));
+    return sanitizeQuicklist(raw) || { items: [], checked: [] };
+  } catch {
+    return { items: [], checked: [] };
+  }
+}
+
+app.get("/api/quicklist", (_req, res) => {
+  const { items, checked } = readQuicklist();
+  res.json({ items, checked, count: items.length });
+});
+
+app.put("/api/quicklist", (req, res) => {
+  const doc = sanitizeQuicklist(req.body);
+  if (!doc) return res.status(400).json({ error: "invalid quick list" });
+  try {
+    writeJsonAtomic(QUICKLIST_FILE, { ...doc, updated: new Date().toISOString() });
+    return res.json({ ok: true, ...doc });
+  } catch {
+    return res.status(500).json({ error: "failed to save the quick list" });
+  }
+});
+
+// Scan a list screenshot → parsed items. THE one-shot OCR route: it sends the
+// image to Claude (vision) and returns [{ name, unit, qty|null }] without storing
+// anything — the client shows them for review and PUTs what the user keeps.
+// Human sentences for the extractor's sentinels (see scan-shopping-list.mjs).
+const SCAN_ERRORS = {
+  __no_key__: [503, "no Claude key is configured on this server — set ANTHROPIC_API_KEY in .env"],
+  __unreadable__: [415, "I cannot read HEIC photos — please retake or save the image as JPG/PNG"],
+  __not_list__: [422, "I could not find a shopping list on that image"],
+  __refused__: [422, "I could not read that image"],
+  __truncated__: [422, "that list is too long to read in one go"],
+  __empty__: [422, "I could not find a shopping list on that image"],
+  __timeout__: [504, "reading the image took too long — please try again"],
+};
+
+app.post(SCAN_PATH, express.json({ limit: "25mb" }), async (req, res) => {
+  const dataUrl = typeof req.body?.dataUrl === "string" ? req.body.dataUrl : "";
+  const m = /^data:([a-z0-9.+/-]+);base64,(.*)$/is.exec(dataUrl.trim());
+  if (!m) return res.status(400).json({ error: "no valid photo received" });
+  const mime = m[1].toLowerCase();
+  const ext = PHOTO_MIME_EXT[mime];
+  if (!ext) return res.status(400).json({ error: "I cannot read that file type — use a photo (JPG, PNG or WEBP)" });
+
+  let buf;
+  try {
+    buf = Buffer.from(m[2], "base64");
+  } catch {
+    return res.status(400).json({ error: "no valid photo received" });
+  }
+  if (!buf.length) return res.status(400).json({ error: "no valid photo received" });
+  if (buf.length > MAX_PHOTO_BYTES) {
+    return res.status(413).json({ error: "that photo is too large (max 15 MB) — please shrink it" });
+  }
+  if (!hasCredentials()) return res.status(503).json({ error: SCAN_ERRORS.__no_key__[1] });
+
+  try {
+    const items = await Promise.race([
+      scanShoppingList({ base64: buf.toString("base64"), mime }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("__timeout__")), 60000)),
+    ]);
+    return res.json({ ok: true, items });
+  } catch (err) {
+    const known = SCAN_ERRORS[err?.message];
+    if (known) return res.status(known[0]).json({ error: known[1] });
+    console.error("[ichikawa] scan→list failed:", err?.message || err);
+    return res.status(502).json({ error: "reading the image did not work — please try again" });
+  }
+});
+
 // ─── Regulars — the standing list (milk, coffee, toothpaste) ─────────────────
 // Edited by hand, never emptied by a shop; the shopping screen copies ticked
 // lines onto the extras above. Same whole-array GET/PUT contract, one shared
@@ -816,7 +916,7 @@ app.post(PHOTO_UPLOAD_PATH, express.json({ limit: "25mb" }), (req, res) => {
 // it would fall through to Express' raw HTML error page. Catch that one case and
 // answer with the same friendly Dutch line the handler's own size check uses.
 app.use((err, req, res, next) => {
-  if (req.path === PHOTO_UPLOAD_PATH && (err?.type === "entity.too.large" || err?.status === 413)) {
+  if ((req.path === PHOTO_UPLOAD_PATH || req.path === SCAN_PATH) && (err?.type === "entity.too.large" || err?.status === 413)) {
     return res.status(413).json({ error: "that photo is too large (max 15 MB) — please shrink it" });
   }
   return next(err);

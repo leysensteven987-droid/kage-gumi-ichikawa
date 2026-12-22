@@ -14,7 +14,7 @@
 
 import Anthropic from '@anthropic-ai/sdk';
 
-const MODEL = 'claude-opus-5'; // exact string — do NOT append a date suffix
+export const MODEL = 'claude-opus-5'; // exact string — do NOT append a date suffix
 const MAX_TOKENS = 16000;      // room for thinking + a long recipe, still non-streaming-safe
 
 // The vision API reads these; HEIC/HEIF it does not, even though the inbox
