@@ -64,7 +64,8 @@ login with the sibling apps. Release-ready when all of these hold:
 - [x] **TUNE-01** _(02DEC26: `src/lib/units.js` + `src/lib/shopping.js`, tested)_ Shopping list maths: merge the same ingredient across planned recipes (unit normalisation g/kg, ml/l, stuks, el/tl), sum quantities, keep the original lines on tap. Tests with real-shaped recipe fixtures (no personal data).
 - [x] **TUNE-02** _(02DEC26: covered list + "Need it" / NEED ANYWAY per week, synced)_ Pantry exclusion: staples marked in the pantry drop off the list (or show as "have it"), with a one-tap "need it anyway".
 - [ ] **TUNE-03** Recipe library at scale: the corpus is ~1.6 MB and loads whole — paginate or slim the list payload (cards only), lazy-load the detail. Measure before/after payload and first paint; note numbers in the report.
-- [~] **TUNE-04** _(02DEC26: multi-word, accent-insensitive search + ★ favourites + sort; already-planned filter still open)_ Search and filters: title + ingredient search (accent-insensitive, Dutch), filters for cuisine, time, already-planned; keyboard and screen-reader friendly.
+- [x] **TUNE-04** _(02DEC26: multi-word, accent-insensitive search + ★ favourites + sort; already-planned filter still open)_ Search and filters: title + ingredient search (accent-insensitive, Dutch), filters for cuisine, time, already-planned; keyboard and screen-reader friendly. (done 2026-12-22)
+  - **22DEC26:** two opt-in chips after ★ Favourites (both start off): **Not planned** hides dishes already on the viewed week, **≤ 30′** keeps dishes with a stated time of 30 min or less (`QUICK_MIN`; no stated time = not quick). Real `<button>`s with `aria-pressed`, like the other chips. Cuisine is served by the existing protein + starch chip rows; a separate cuisine row was not added. Checked in a real browser on the seed (planned dish hidden; 3 of 6 seed dishes ≤ 30′).
 - [ ] **TUNE-05** Store route accuracy: unmatched ingredients surface as "where is this?" with a one-tap zone pick that is remembered (per user later); report the unmatched rate on the current corpus before/after.
 - [ ] **TUNE-06** Offline in store: the shopping list and route work with no signal (service worker caches the list API response; ticks queue and sync back).
 - [ ] **TUNE-07** Photo-to-recipe quality: retry once on malformed model output, schema-validate the result, show what was guessed so the user can fix it; test with a stubbed model.
@@ -72,4 +73,7 @@ login with the sibling apps. Release-ready when all of these hold:
 - [ ] **TUNE-09** Performance budget: bundle size report on build, flag anything > 250 KB gzipped, split the heaviest route.
 
 ## Inbox
+
+- [ ] **INBOX-1** Major dependency upgrades, each its own change with a full app check: `vite` 5 → 8 + `@vitejs/plugin-react` 4 → 6 (clears the last 2 `npm audit` findings: esbuild/vite DEV-server only, nothing in the served build), `react`/`react-dom` 18 → 19, `express` 4 → 5 (async errors, path syntax), `@anthropic-ai/sdk` 0.113 → 1.x (photo→recipe + list scan call shape). `[hold]`
+- [ ] **INBOX-2** When `playwright` is bumped, check its chromium revision (`node_modules/playwright-core/browsers.json`) is installed under `%LOCALAPPDATA%\ms-playwright`, else the add-by-link browser fallback cannot launch (1.61 wanted 1228 while the box had 1223/1243/1260 — fixed 22DEC26 by moving to 1.66.1).
 

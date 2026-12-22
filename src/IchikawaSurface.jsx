@@ -107,6 +107,7 @@ const MATCHA    = "#93CFA0";  // secondary
 const MATCHA_DP = "#5FAE77";
 // The accent is matcha since 02DEC26 (Steven: "too much pink"). Sakura/azuki stay for the mascots,
 // the meat tag, delete buttons and errors — a touch of pink, not the whole interface.
+const QUICK_MIN   = 30;         // the library's "≤ 30′" quick-dish filter (minutes, stated totalTime)
 const ACCENT      = "#74BE89";  // fills: buttons, active tabs, chips
 const ACCENT_DP   = "#3F8F5A";  // text + icons on cream
 const ACCENT_DEEP = "#4E9E68";  // gradient end
@@ -1271,6 +1272,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // with that day waiting; the next + lands there.
   const [pickDay, setPickDay]   = useState(null);
   const [favOnly, setFavOnly]   = useState(false); // ★ favourites filter
+  const [hidePlanned, setHidePlanned] = useState(false); // hide dishes already on the viewed week (opt-in)
+  const [quickOnly, setQuickOnly] = useState(false); // only dishes with a stated time of QUICK_MIN or less (opt-in)
   const [showRoute, setShowRoute] = useState(false); // floorplan sheet open?
   const [showSetup, setShowSetup] = useState(false); // store setup (floorplan / aisles / walk order) open?
   const [cat, setCat]           = useState("all"); // main-ingredient filter
@@ -1402,14 +1405,20 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return m;
   }, [recipes]);
 
-  // Visible library list: not removed → ★ → protein → starch → keyword → time
-  // (all AND), then sorted. Search ignores accents ("creme" finds "crème") and
+  // Recipes already on the viewed week — the "Not planned" chip hides them, so
+  // picking the rest of a week doesn't keep offering what is already in it.
+  const plannedIds = useMemo(() => new Set(week.filter(Boolean).map(s => s.id)), [week]);
+
+  // Visible library list: not removed → ★ → not planned → quick → protein → starch →
+  // keyword (all AND), then sorted. A recipe with no stated time is never "quick". Search ignores accents ("creme" finds "crème") and
   // covers tags, so a separate tag chip row is gone.
   const shown = useMemo(() => {
     const q = fold(search.trim());
     const list = recipes.filter(r => {
       if (removedIds.has(r.id)) return false;
       if (favOnly && !r.favorite) return false;
+      if (hidePlanned && plannedIds.has(r.id)) return false;
+      if (quickOnly && !(Number(r.totalTime) > 0 && Number(r.totalTime) <= QUICK_MIN)) return false;
       if (cat !== "all" && catById.get(r.id) !== cat) return false;
       if (starch !== "all" && !(starchById.get(r.id) || []).includes(starch)) return false;
       if (q) {
@@ -1421,7 +1430,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     });
     const cmp = (a, b) => String(a.title).localeCompare(String(b.title), "nl");
     return list.sort(cmp);
-  }, [recipes, removedIds, favOnly, cat, catById, starch, starchById, search]);
+  }, [recipes, removedIds, favOnly, hidePlanned, plannedIds, quickOnly, cat, catById, starch, starchById, search]);
 
   // Days of the viewed week a recipe sits on (the library's "TUE·WED" pill).
   const daysOf = useCallback(id => week.map((s, i) => (s && s.id === id ? i : -1)).filter(i => i >= 0), [week]);
@@ -2607,6 +2616,22 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                 color: favOnly ? INK : INK_SOFT, fontSize: 13, fontWeight: 800, padding: "8px 13px",
                 whiteSpace: "nowrap", flexShrink: 0, boxShadow: favOnly ? "0 6px 14px rgba(255,206,99,.45)" : SHADOW_SOFT }}>
               <I n="star" fill={favOnly ? "currentColor" : "none"} />Favourites
+            </button>
+            <button className="kg-ich-chip" onClick={() => setHidePlanned(v => !v)} aria-pressed={hidePlanned}
+              title="Hide dishes already planned this week"
+              style={{ background: hidePlanned ? ACCENT : "#fff", border: "none", borderRadius: R_PILL,
+                color: hidePlanned ? "#fff" : INK_SOFT, fontSize: 13, fontWeight: 800, padding: "8px 13px",
+                whiteSpace: "nowrap", flexShrink: 0,
+                boxShadow: hidePlanned ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
+              <I n="plan" />Not planned
+            </button>
+            <button className="kg-ich-chip" onClick={() => setQuickOnly(v => !v)} aria-pressed={quickOnly}
+              title={`Only dishes ready in ${QUICK_MIN} minutes or less`}
+              style={{ background: quickOnly ? ACCENT : "#fff", border: "none", borderRadius: R_PILL,
+                color: quickOnly ? "#fff" : INK_SOFT, fontSize: 13, fontWeight: 800, padding: "8px 13px",
+                whiteSpace: "nowrap", flexShrink: 0,
+                boxShadow: quickOnly ? "0 6px 14px rgba(95,174,119,.30)" : SHADOW_SOFT }}>
+              <I n="timer" />≤ {QUICK_MIN}′
             </button>
             {CATEGORY_FILTERS.map(c => {
               const on = cat === c.key;
