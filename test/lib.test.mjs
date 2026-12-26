@@ -234,4 +234,7 @@ test("spokenToList splits dictated speech into one item per line", () => {
   assert.equal(spokenToList("  "), "");
   // the result reads cleanly through the bulk parser
   assert.equal(parseBulkList(spokenToList("drie appels en koffie")).length, 2);
+  // no separators at all: one item per noun, qualifiers and units lean on the next word
+  assert.equal(spokenToList("dozen zakdoeken ontbijtgranen kaas salami melk"), "dozen zakdoeken\nontbijtgranen\nkaas\nsalami\nmelk");
+  assert.equal(spokenToList("mascarpone of zure room rode ui twee pakken melk", ["zure room", "rode ui"]), "mascarpone of zure room\nrode ui\n2 pakken melk");
 });

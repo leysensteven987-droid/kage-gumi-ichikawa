@@ -479,6 +479,20 @@ function removeShoppingLine(list, name, unit) {
   return (list || []).filter(it => shopKey(it.name, it.unit) !== k);
 }
 
+// Multi-word store names ("zure room", "rode ui") a dictated list must keep whole.
+const SPOKEN_PHRASES = (() => {
+  const out = new Set();
+  const walk = o => {
+    if (Array.isArray(o)) o.forEach(walk);
+    else if (o && typeof o === "object") {
+      if (Array.isArray(o.keywords)) for (const k of o.keywords) if (/\s/.test(k)) out.add(String(k).toLowerCase());
+      Object.values(o).forEach(walk);
+    }
+  };
+  walk(BASE_STORE);
+  return out;
+})();
+
 // ─── Swipe-to-delete — a grocery line slides left to reveal a Delete button.
 //     The row's own controls (grip drag, checkbox tap) keep working: the swipe
 //     only starts on the row body — never on a checkbox/button/grip — and only
@@ -1527,7 +1541,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     rec.onresult = e => {
       const parts = [];
       for (let i = 0; i < e.results.length; i++) parts.push(e.results[i][0].transcript);
-      setScanText(base + spokenToList(parts.join("\n")));
+      setScanText(base + spokenToList(parts.join("\n"), SPOKEN_PHRASES));
     };
     rec.onerror = e => {
       if (e.error === "not-allowed" || e.error === "service-not-allowed")
