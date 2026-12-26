@@ -26,7 +26,7 @@ import {
   cookServings, leftoverSource, feedsDays, setDay, clearDay, swapDays, firstEmptyDay, surpriseWeek,
   SHOP_SPANS, shopSpanDays, spanEntries, shopListKey,
 } from "./lib/plan.js";
-import { buildWeekList, buildDaysList, lineKey, displayName, shareText, parseBulkList } from "./lib/shopping.js";
+import { buildWeekList, buildDaysList, lineKey, displayName, shareText, parseBulkList, spokenToList } from "./lib/shopping.js";
 import { Icon, Mark, zoneIcon } from "./icons.jsx";
 import { iconMarkup } from "./iconGlyphs.js";
 import { Toast, CloseButton, useViewportPin } from "./ui.jsx";
@@ -485,7 +485,7 @@ function removeShoppingLine(list, name, unit) {
 //     on a clearly horizontal drag. `bg` matches the card behind so the line
 //     looks unchanged when closed. ─────────────────────────────────────────────
 const SWIPE_W = 84;
-function SwipeDelete({ onDelete, bg, ariaLabel, radius = 12, shadow, children }) {
+function SwipeDelete({ onDelete, bg, ariaLabel, radius = 12, shadow, style, children }) {
   const [open, setOpen] = useState(false);
   const start = useRef(null);
   const down = e => {
@@ -503,15 +503,19 @@ function SwipeDelete({ onDelete, bg, ariaLabel, radius = 12, shadow, children })
   };
   const up = e => { if (start.current && start.current.pid === e.pointerId) start.current = null; };
   return (
-    <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, boxShadow: shadow }}>
+    <div style={{ position: "relative", overflow: "hidden", borderRadius: radius, boxShadow: shadow, ...style }}>
+      {/* Hidden while closed: a row margin or the rounded-corner antialias used to let a
+          red strip of this button show above/beside every line (26DEC26). */}
       <button type="button" className="kg-ich-btn" onClick={() => { setOpen(false); onDelete(); }}
-        aria-label={ariaLabel}
+        aria-label={ariaLabel} aria-hidden={!open} tabIndex={open ? 0 : -1}
         style={{ position: "absolute", top: 0, bottom: 0, right: 0, width: SWIPE_W, margin: 0,
           border: "none", background: AZUKI, color: "#fff", fontSize: 13, fontWeight: 800,
-          display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: radius }}>
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 5, borderRadius: radius,
+          opacity: open ? 1 : 0, transition: "opacity .16s ease", pointerEvents: open ? "auto" : "none" }}>
         <Icon name="close" size={16} stroke={2.6} />Delete
       </button>
-      <div style={{ position: "relative", background: bg, transform: open ? `translateX(-${SWIPE_W}px)` : "none",
+      {/* flow-root: a child's margin stays inside the sliding row instead of collapsing through it */}
+      <div style={{ position: "relative", display: "flow-root", background: bg, transform: open ? `translateX(-${SWIPE_W}px)` : "none",
         transition: "transform .16s ease", touchAction: "pan-y" }}
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}
         onClick={e => { if (open) { e.preventDefault(); setOpen(false); } }}>
@@ -1175,6 +1179,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [scanBusy, setScanBusy] = useState(false);
   const [scanErr, setScanErr] = useState(null);
   const [scanText, setScanText] = useState(null);
+  // Voice input feeds the same review box as a scan: "photo" | "voice".
+  const [scanSource, setScanSource] = useState("photo");
+  const [listening, setListening] = useState(false);
+  const recRef = useRef(null);
   const [quickClearArmed, setQuickClearArmed] = useState(false);
   const quickClearTimer = useRef(null);
   const quickFileRef = useRef(null);
@@ -1487,6 +1495,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok || typeof data.text !== "string") throw new Error(data.error || "reading the image did not work");
+        setScanSource("photo");
         setScanText(data.text);
       } catch (e) {
         setScanErr(e?.message || "reading the image did not work");
@@ -1496,6 +1505,47 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     };
     fr.readAsDataURL(file);
   }, [scanBusy]);
+  // Say a list → Web Speech API (Dutch, the ingredient language) → the same review box as a
+  // scan, filled live while you talk. A second tap stops. Where the browser has no speech
+  // recognition (or blocks it), the box opens empty so the keyboard's own mic can dictate.
+  const toggleVoice = useCallback(() => {
+    if (recRef.current) { recRef.current.stop(); return; }
+    setScanErr(null);
+    const SR = typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    const keyboardFallback = msg => {
+      setScanSource("voice");
+      setScanText(t => t ?? "");
+      if (msg) setScanErr(msg);
+    };
+    if (!SR) { keyboardFallback("This browser can't listen — tap the box and use the mic on the keyboard."); return; }
+    // Talking again keeps what an earlier voice take already put in the box.
+    const base = scanSource === "voice" && scanText && scanText.trim() ? scanText.trimEnd() + "\n" : "";
+    const rec = new SR();
+    rec.lang = "nl-BE";
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.onresult = e => {
+      const parts = [];
+      for (let i = 0; i < e.results.length; i++) parts.push(e.results[i][0].transcript);
+      setScanText(base + spokenToList(parts.join("\n")));
+    };
+    rec.onerror = e => {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed")
+        keyboardFallback("The microphone is blocked for Ichikawa — tap the box and use the mic on the keyboard.");
+      else if (e.error === "no-speech") setScanErr("Didn't hear anything — tap Say it and try again.");
+      else if (e.error !== "aborted") setScanErr("Listening stopped — tap Say it to go on.");
+    };
+    rec.onend = () => { recRef.current = null; setListening(false); };
+    recRef.current = rec;
+    setScanSource("voice");
+    setScanText(base);
+    setListening(true);
+    try { rec.start(); } catch { recRef.current = null; setListening(false); keyboardFallback(null); }
+  }, [scanSource, scanText]);
+  // Leaving the Quick tab (or unmounting) stops the mic.
+  useEffect(() => () => { if (recRef.current) recRef.current.abort(); }, []);
+  // Add or Discard closes the review box — the mic goes with it.
+  useEffect(() => { if (scanText == null && recRef.current) recRef.current.abort(); }, [scanText]);
   const confirmScan = useCallback(() => {
     const lines = parseBulkList(scanText);
     if (lines.length) addQuick(lines);
@@ -1988,7 +2038,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   // Leaving Shop/Quick folds their add rows away, so coming back never lands with a field focused (13DEC26).
   useEffect(() => {
     if (mode !== "shop") { setShopAddOpen(false); setAisleAdd(null); }
-    if (mode !== "quick") setQuickAddOpen(false);
+    if (mode !== "quick") { setQuickAddOpen(false); if (recRef.current) recRef.current.abort(); }
   }, [mode]);
   // The shop view has two moods: "Checking" (just the list to tick, done aisles
   // fold away) and "Full" (add, trail, floorplan, put-away). Session-only.
@@ -3020,10 +3070,19 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       <div style={PANE}>
         <SecTag k="cart" label="Quick list" right={total ? `${done} / ${total} IN THE CART` : "ONE-OFF TRIP"} />
         <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap", alignItems: "flex-start" }}>
-          <div className="kg-ich-addwrap" style={{ flex: "1 1 220px" }}>
+          {/* 150px basis (not 220) so Add by hand, Say it and Scan share one row on a phone */}
+          <div className="kg-ich-addwrap" style={{ flex: "1 1 150px" }}>
             <ShopAddForm onAdd={line => addQuick([line])} onAddMany={addQuick}
               open={quickAddOpen} onOpenChange={setQuickAddOpen} />
           </div>
+          <button type="button" className="kg-ich-btn" onClick={toggleVoice} aria-pressed={listening}
+            aria-label={listening ? "Stop listening" : "Say a list out loud"} title={listening ? "Stop listening" : "Say a list out loud"}
+            style={{ background: listening ? MATCHA_DP : "#fff", border: `2px solid ${listening ? MATCHA_DP : LINE}`, borderRadius: R_PILL,
+              color: listening ? "#fff" : ACCENT_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, minWidth: 44, padding: "10px 12px",
+              whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 6,
+              animation: listening ? "ichListen 1.2s ease-in-out infinite" : "none" }}>
+            <Icon name={listening ? "close" : "mic"} size={16} stroke={2.2} />
+          </button>
           <label className="kg-ich-btn" aria-label="Scan a list from a photo" title="Scan a list from a photo"
             style={{ position: "relative", background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL,
               color: ACCENT_DP, fontSize: 13.5, fontWeight: 800, minHeight: 44, padding: "10px 16px", whiteSpace: "nowrap",
@@ -3044,15 +3103,18 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
 
         {scanText != null && (
           <div style={{ background: CARD, borderRadius: R_LG, padding: 12, boxShadow: SHADOW_SOFT, marginBottom: 14 }}>
-            <SecTag onCard k="camera" label="Scanned list — check before adding" />
-            <textarea value={scanText} onChange={e => setScanText(e.target.value)} rows={6}
-              aria-label="Scanned items, one per line"
+            {scanSource === "voice"
+              ? <SecTag onCard k="mic" label={listening ? "Listening — say your items" : "Spoken list — check before adding"} />
+              : <SecTag onCard k="camera" label="Scanned list — check before adding" />}
+            <textarea value={scanText} onChange={e => setScanText(e.target.value)} rows={6} readOnly={listening}
+              placeholder={scanSource === "voice" ? ["Say: twee citroenen, verse dille en 500 gram kip", "— or tap here and use the keyboard mic"].join("\n") : undefined}
+              aria-label={scanSource === "voice" ? "Spoken items, one per line" : "Scanned items, one per line"}
               style={{ width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`,
                 background: "#fff", color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px",
                 resize: "vertical", lineHeight: 1.5 }} />
             <div style={{ fontSize: 12, color: INK_SOFT, margin: "6px 2px 0", lineHeight: 1.5 }}>
               {parsedScan.length
-                ? `${parsedScan.length} ${parsedScan.length === 1 ? "item" : "items"} — fix any spelling the scan got wrong, then add.`
+                ? `${parsedScan.length} ${parsedScan.length === 1 ? "item" : "items"} — fix any spelling the ${scanSource === "voice" ? "mic" : "scan"} got wrong, then add.`
                 : "An amount at the start is read (500 g, 2, ½ l); no amount = grab some."}
             </div>
             <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
@@ -3097,9 +3159,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       const on = quickChecked.has(key);
                       return (
                         <SwipeDelete key={`${key}_${j}`} onDelete={() => removeQuickLine(it.name, it.unit)} bg="#FFFCF8"
-                          ariaLabel={`Remove ${it.name} from the quick list`}>
-                          <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
-                            style={{ marginTop: j === 0 ? 8 : 4 }}>
+                          ariaLabel={`Remove ${it.name} from the quick list`} style={{ marginTop: j === 0 ? 8 : 4 }}>
+                          <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}>
                             <input type="checkbox" checked={on} onChange={() => toggleQuick(key)} />
                             <span className="kg-ich-gnm">{it.name}</span>
                             {it.qty ? (
@@ -3635,6 +3696,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
         @keyframes ichSheet{from{transform:translateY(48px);opacity:.4}to{transform:translateY(0);opacity:1}}
         @keyframes ichStamp{0%{transform:scale(0) rotate(-24deg)}70%{transform:scale(1.3) rotate(8deg)}100%{transform:scale(1) rotate(0deg)}}
         @keyframes ichSpin{to{transform:rotate(360deg)}}
+        @keyframes ichListen{0%,100%{box-shadow:0 0 0 0 rgba(116,190,137,.55)}50%{box-shadow:0 0 0 7px rgba(116,190,137,0)}}
         .kg-ich-spin{animation:ichSpin .9s linear infinite;}
         .kg-ichikawa *{box-sizing:border-box;}
         /* No dark mode, on purpose (Steven 02DEC26): a dark ground behind the cream cards looked

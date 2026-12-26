@@ -226,3 +226,12 @@ test("pantry shelf life follows an aisle pin", async () => {
   assert.equal(ageOf(it, "2026-12-06", STORE).zone, classify("koffie", STORE));
   assert.equal(ageOf(it, "2026-12-06", STORE, { koffie: "groente-fruit" }).zone, "groente-fruit");
 });
+
+import { spokenToList } from "../src/lib/shopping.js";
+test("spokenToList splits dictated speech into one item per line", () => {
+  assert.equal(spokenToList("twee citroenen en verse dille plus 500 gram kip."), "2 citroenen\nverse dille\n500 gram kip");
+  assert.equal(spokenToList("Een ui, melk\nhalve liter room"), "1 ui\nmelk\n½ liter room");
+  assert.equal(spokenToList("  "), "");
+  // the result reads cleanly through the bulk parser
+  assert.equal(parseBulkList(spokenToList("drie appels en koffie")).length, 2);
+});

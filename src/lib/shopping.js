@@ -116,6 +116,28 @@ export function shareText(stops, title, isChecked = () => false) {
  * no amount = "grab some" (qty null). Duplicates are left in — addShoppingLine
  * merges them, the same as typing them one by one.
  */
+// Dictated speech → one item per line, ready for parseBulkList. Speech comes in as a run-on
+// sentence ("twee citroenen en verse dille plus 500 gram kip"), so split on the spoken
+// joiners and turn a leading Dutch/English number word into a digit. Pauses arrive as
+// separate pieces from the recogniser and are joined with newlines by the caller.
+const NUM_WORDS = {
+  een: 1, één: 1, twee: 2, drie: 3, vier: 4, vijf: 5, zes: 6, zeven: 7, acht: 8, negen: 9, tien: 10, twaalf: 12,
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, twelve: 12,
+  half: "½", halve: "½",
+};
+export function spokenToList(text) {
+  return String(text ?? "")
+    .split(/\r?\n|,|;|\s+(?:en|and|plus)\s+/i)
+    .map(s => s.replace(/\s+/g, " ").trim().replace(/[.!?]+$/, ""))
+    .filter(Boolean)
+    .map(s => {
+      const m = s.match(/^(\S+)\s+(.+)$/);
+      const n = m && NUM_WORDS[m[1].toLowerCase()];
+      return n != null ? `${n} ${m[2]}` : s;
+    })
+    .join("\n");
+}
+
 export function parseBulkList(text) {
   const out = [];
   for (const piece of String(text ?? "").split(/\r?\n|;|,(?!\d)/)) {
