@@ -292,6 +292,9 @@ const fmtDM = d => `${d.getDate()}/${d.getMonth() + 1}`;
 const EMPTY_PINS = Object.freeze({});
 // Plan doc with `names` pinned to aisle `zoneId`. A pin that matches where the
 // lexicon would put it anyway is dropped, so the map only holds real fixes.
+// Drop-target id of the "+ New aisle" chip in the drag tray — never a real zone id.
+const NEW_AISLE = "__new-aisle__";
+
 function withPins(d, names, zoneId, store) {
   const next = { ...(d.aisles || {}) };
   for (const nm of names) {
@@ -1469,6 +1472,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const quickItems = useMemo(() => quicklist.items || [], [quicklist]);
   const quickChecked = useMemo(() => new Set(quicklist.checked || []), [quicklist]);
   const quickRoute = useMemo(() => buildRoute(quickItems, store, aislePins, aisleOrder), [quickItems, store, aislePins, aisleOrder]);
+  const quickRouteRef = useRef(quickRoute);
+  quickRouteRef.current = quickRoute; // the drag drop handler reads the quick list as it stands at drop time
   const toggleQuick = useCallback(key => {
     saveQuicklist(cur => {
       const next = new Set(cur.checked || []);
@@ -1929,6 +1934,29 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
     return store.walkOrder.filter(id => id !== "overig" && !used.has(id))
       .map(id => store.zones.find(z => z.id === id)).filter(Boolean);
   }, [route, store]);
+  const quickEmptyZones = useMemo(() => {
+    const used = new Set(quickRoute.stops.map(st => st.zone.id));
+    return store.walkOrder.filter(id => id !== "overig" && !used.has(id))
+      .map(id => store.zones.find(z => z.id === id)).filter(Boolean);
+  }, [quickRoute, store]);
+  // "+ New aisle" drop target: a dragged line opens a name prompt; Create adds a custom
+  // aisle to the store layout (same as the floorplan editor's Add aisle) and pins the item to it.
+  const [newAisleFor, setNewAisleFor] = useState(null); // { name, label }
+  const createAisleFor = useCallback(() => {
+    const req = newAisleFor;
+    const label = (req?.label || "").trim().slice(0, 40);
+    if (!req || !label) return;
+    const cur = storeRef.current;
+    const id = newCustomId(new Set(cur.zones.map(z => z.id)));
+    // middle of the floorplan; it can be dragged into place later in Store setup
+    const c = { id, label, icon: "basket", x: 425, y: 275, w: 150, h: 90 };
+    savePlan(d => {
+      const L = d.layout || {};
+      return withPins({ ...d, layout: { ...L, custom: [...(L.custom || []), c] } }, [req.name], id, cur);
+    });
+    setNewAisleFor(null);
+    flash(`${req.name} → ${label} — new aisle, remembered for next time`, 2600);
+  }, [newAisleFor, savePlan, flash]);
   const toggleAisle = useCallback(key => {
     setAisleChecked(prev => { const n = new Set(prev); n.has(key) ? n.delete(key) : n.add(key); return n; });
   }, [setAisleChecked]);
@@ -1947,12 +1975,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
   const [drag, setDrag] = useState(null); // { name, from, x, y, over, overIdx, before }
   const dragRef = useRef(null);
   const trayRef = useRef(null); // the floating "aisles not on the list" drop tray (only while dragging)
-  const startDrag = useCallback((e, it, from) => {
+  // src: "shop" (the week list) or "quick" — same pins and in-aisle order either way.
+  const startDrag = useCallback((e, it, from, src = "shop") => {
     if (e.button != null && e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     const pid = e.pointerId;
     const scroller = mainRef.current;
-    const first = { name: it.name, from, x: e.clientX, y: e.clientY, over: from, overIdx: null, before: true };
+    const first = { name: it.name, from, src, x: e.clientX, y: e.clientY, over: from, overIdx: null, before: true };
     dragRef.current = first; setDrag(first);
     // no text selection while a finger/mouse is dragging across the list
     const prevSelect = document.body.style.userSelect;
@@ -2015,10 +2044,12 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       const d = dragRef.current;
       dragRef.current = null; setDrag(null);
       if (ev.type !== "pointerup" || !d || !d.over) return;
+      // dropped on "+ New aisle": ask for its name, then create it and pin the item there
+      if (d.over === NEW_AISLE) { setNewAisleFor({ name: d.name, label: "" }); return; }
       const moved = d.over !== d.from;
       // the target aisle's lines as they stand, one entry per item (two units of
       // one item share a name), minus the dragged one; then slot it in at the spot
-      const stop = routeRef.current.stops.find(st => st.zone.id === d.over);
+      const stop = (d.src === "quick" ? quickRouteRef : routeRef).current.stops.find(st => st.zone.id === d.over);
       const me = normalize(d.name);
       const names = [...new Set((stop ? stop.items : []).map(x => normalize(x.name)))];
       let nextOrder = null;
@@ -3159,9 +3190,13 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             <section style={{ background: CARD, borderRadius: R_LG, padding: "14px 12px 12px", boxShadow: SHADOW_SOFT }}>
               {quickRoute.stops.map((s, i) => {
                 const zoneDone = s.items.every(it => quickChecked.has(keyOf(it)));
+                const zid = s.zone.id;
+                const isOver = drag && drag.over === zid && drag.from !== zid;
                 return (
-                  <div key={s.zone.id} style={{ border: `1px solid ${LINE}`, borderRadius: 14,
-                    padding: "10px 13px", marginBottom: 10, background: "#FFFCF8" }}>
+                  <div key={zid} data-ich-zone={zid}
+                    style={{ border: `${isOver ? 2 : 1}px solid ${isOver ? MATCHA_DP : LINE}`, borderRadius: 14,
+                      padding: isOver ? "9px 12px" : "10px 13px", marginBottom: 10,
+                      background: isOver ? "#E8F6EC" : "#FFFCF8", transition: "background .12s ease" }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 9, fontWeight: 800, fontFamily: F_DISPLAY, fontSize: 15 }}>
                       <span style={{ flex: "0 0 24px", width: 24, height: 24, borderRadius: "50%", background: zoneDone ? MATCHA_DP : ACCENT, color: "#fff",
                         fontSize: 13, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center",
@@ -3171,10 +3206,19 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                     {s.items.map((it, j) => {
                       const key = keyOf(it);
                       const on = quickChecked.has(key);
+                      const dragging = drag && drag.from === zid && drag.name === it.name;
+                      const spot = drag && !dragging && drag.over === zid && drag.overIdx === j;
                       return (
                         <SwipeDelete key={`${key}_${j}`} onDelete={() => removeQuickLine(it.name, it.unit)} bg="#FFFCF8"
                           ariaLabel={`Remove ${it.name} from the quick list`} style={{ marginTop: j === 0 ? 8 : 4 }}>
-                          <label className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}>
+                          <label data-ich-idx={j} className={`kg-ich-gitem${on ? " kg-ich-gitem--on" : ""}`}
+                            style={dragging ? { opacity: 0.35 }
+                              : spot ? { boxShadow: `inset 0 ${drag.before ? 3 : -3}px 0 ${MATCHA_DP}` } : undefined}>
+                            <span role="button" tabIndex={-1} aria-label={`Drag ${it.name} to reorder or move to another aisle`} title="Drag to reorder, or to another aisle"
+                              className="kg-ich-grip" onPointerDown={e => startDrag(e, it, zid, "quick")}
+                              onClick={e => { e.preventDefault(); e.stopPropagation(); }}>
+                              <Icon name="grip" size={16} stroke={2.4} />
+                            </span>
                             <input type="checkbox" checked={on} onChange={() => toggleQuick(key)} />
                             <span className="kg-ich-gnm">{it.name}</span>
                             {it.qty ? (
@@ -3960,7 +4004,8 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
       {/* ── drop tray — while a line is dragged, the aisles not on the list yet float
           at the bottom of the list pane, so any line can be dropped into a NEW aisle
           without scrolling all the way down to the chips under the list ── */}
-      {drag && emptyZones.length > 0 && (() => {
+      {drag && (() => {
+        const trayZones = drag.src === "quick" ? quickEmptyZones : emptyZones;
         const pane = mainRef.current?.getBoundingClientRect();
         const bottom = pane ? Math.max(0, window.innerHeight - pane.bottom) : 0;
         return (
@@ -3968,10 +4013,10 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
             padding: "8px 12px 10px", background: "rgba(255,250,244,.97)", borderTop: `2px dashed ${MATCHA_DP}`,
             boxShadow: "0 -8px 20px rgba(80,50,20,.10)" }}>
             <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.16em", color: INK_SOFT, margin: "0 2px 6px" }}>
-              DROP IN AN AISLE NOT ON THE LIST
+              DROP IN ANOTHER AISLE — OR A NEW ONE
             </div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 92, overflow: "hidden" }}>
-              {emptyZones.map(z => {
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 136, overflow: "hidden" }}>
+              {[{ id: NEW_AISLE, label: "New aisle", isNew: true }, ...trayZones].map(z => {
                 const over = drag.over === z.id;
                 return (
                   <div key={z.id} data-ich-zone={z.id}
@@ -3979,7 +4024,7 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
                       borderRadius: R_PILL, fontSize: 12.5, fontWeight: 800, whiteSpace: "nowrap", fontFamily: F_ROUND,
                       background: over ? MATCHA_DP : "#fff", color: over ? "#fff" : INK_SOFT,
                       border: `2px dashed ${over ? MATCHA_DP : LINE}` }}>
-                    <I n={zoneIcon(z)} />{z.label}
+                    <I n={z.isNew ? "plus" : zoneIcon(z)} />{z.label}
                   </div>
                 );
               })}
@@ -3987,6 +4032,36 @@ export default function IchikawaSurface({ onExit, embedded = false }) {
           </div>
         );
       })()}
+      {/* ── new aisle prompt — a line dropped on "+ New aisle" names it here ── */}
+      {newAisleFor && (
+        <div role="dialog" aria-label="Name the new aisle" onClick={() => setNewAisleFor(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 130, background: "rgba(80,50,20,.22)",
+            display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}>
+          <form onClick={e => e.stopPropagation()} onSubmit={e => { e.preventDefault(); createAisleFor(); }}
+            style={{ width: "100%", maxWidth: 380, background: CARD, borderRadius: R_LG, padding: 14, boxShadow: SHADOW_SOFT }}>
+            <SecTag onCard k="plus" label="New aisle" />
+            <div style={{ fontSize: 13.5, color: INK_SOFT, margin: "0 2px 10px", lineHeight: 1.5 }}>
+              <b style={{ color: INK }}>{newAisleFor.name}</b> goes here, and stays here on every list from now on.
+            </div>
+            <input autoFocus value={newAisleFor.label} maxLength={40} placeholder="e.g. Household, Drogist, Baby"
+              onChange={e => setNewAisleFor(v => v && { ...v, label: e.target.value })} aria-label="Aisle name"
+              style={{ width: "100%", boxSizing: "border-box", minHeight: 44, borderRadius: R_SM, border: `2px solid ${LINE}`,
+                background: "#fff", color: INK, fontFamily: F_ROUND, fontSize: 16, fontWeight: 700, padding: "8px 12px" }} />
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <button type="submit" className="kg-ich-btn" disabled={!newAisleFor.label.trim()}
+                style={{ flex: 1, background: newAisleFor.label.trim() ? MATCHA_DP : "#DFD3C8", border: "none", borderRadius: R_PILL,
+                  color: "#fff", fontSize: 14.5, fontWeight: 800, minHeight: 48, padding: "12px 20px" }}>
+                <I n="plus" />Create aisle
+              </button>
+              <button type="button" className="kg-ich-btn" onClick={() => setNewAisleFor(null)}
+                style={{ background: "#fff", border: `2px solid ${LINE}`, borderRadius: R_PILL, color: INK_SOFT,
+                  fontSize: 13.5, fontWeight: 800, minHeight: 48, padding: "12px 18px" }}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       {/* ── drag ghost — follows the finger while a line moves to another aisle ── */}
       {drag && (
         <div aria-hidden="true" style={{ position: "fixed", left: drag.x, top: drag.y, zIndex: 120, pointerEvents: "none",
